@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="zh-CN" class="window-shot" data-theme="light">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: qimu-shot:; font-src 'self' data:; connect-src 'self' ws: http: https:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+    />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="dark" />
+    <title>截图</title>
+    <style>
+      /* The capture window is revealed only once the frozen frame is painted.
+         This shell keeps every earlier paint dark so a slow machine can never
+         flash a white or grey surface across the screen. */
+      html,
+      body,
+      #root {
+        height: 100%;
+        margin: 0;
+        background: #0d1210;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/overlay.tsx"></script>
+  </body>
+</html>

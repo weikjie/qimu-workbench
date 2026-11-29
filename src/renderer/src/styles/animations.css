@@ -1,0 +1,12 @@
+/* Shared motion helpers used by both the workbench shell and the capture
+   overlays, so neither entry has to load the other's stylesheets. */
+
+.spin {
+  animation: spin 0.9s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}

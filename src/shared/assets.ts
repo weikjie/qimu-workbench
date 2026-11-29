@@ -2,6 +2,11 @@ export const EXTERNAL_ASSET_SCHEME = 'qimu-file'
 export const NOTE_ASSET_HOST = 'note'
 export const EXTERNAL_ASSET_HOST = 'doc'
 
+/** Streams frozen screen frames into the capture overlay without copying them
+ * through IPC. See `src/main/screenshot.ts`. */
+export const SCREENSHOT_FRAME_SCHEME = 'qimu-shot'
+export const SCREENSHOT_FRAME_HOST = 'frame'
+
 // Local assets are resolved relative to the Markdown file that references
 // them. Absolute paths, protocols, fragments and protocol-relative URLs are
 // left to Chromium or ignored instead of being proxied through the app.

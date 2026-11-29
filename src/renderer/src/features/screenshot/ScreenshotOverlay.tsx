@@ -202,7 +202,6 @@ export function ScreenshotOverlay({
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const toolbarRef = useRef<HTMLDivElement | null>(null)
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
-  const imageUrlRef = useRef<string | null>(null)
   const dragRef = useRef<DragState | null>(null)
   const draftRef = useRef<Annotation | null>(null)
   const annotationsRef = useRef<Annotation[]>([])
@@ -256,11 +255,9 @@ export function ScreenshotOverlay({
           return
         }
         setContext(data)
-        const blob = new Blob([data.png], { type: 'image/png' })
-        const url = URL.createObjectURL(blob)
-        imageUrlRef.current = url
-        setImageUrl(url)
+        setImageUrl(data.imageUrl)
         const bitmap = new Image()
+        bitmap.crossOrigin = 'anonymous'
         bitmap.decoding = 'async'
         bitmap.onload = () => {
           if (!disposed) setImage(bitmap)
@@ -268,7 +265,7 @@ export function ScreenshotOverlay({
         bitmap.onerror = () => {
           if (!disposed) setLoadError('无法载入屏幕画面。')
         }
-        bitmap.src = url
+        bitmap.src = data.imageUrl
       })
       .catch((error: unknown) => {
         if (disposed) return
@@ -281,28 +278,36 @@ export function ScreenshotOverlay({
     }
   }, [sessionId, displayId, valid])
 
+  // Keep the fullscreen overlays hidden until the frozen frame is painted;
+  // showing them earlier reveals an intermediate surface as a screen flash.
+  // `decode()` guarantees the bitmap is ready before the window is shown, and
+  // the macrotask hop lets the renderer commit the decoded frame. Animation
+  // frames are not used here: the window is still hidden, and Chromium
+  // throttles requestAnimationFrame for hidden windows to about one per second.
   useEffect(() => {
-    return () => {
-      if (imageUrlRef.current) {
-        URL.revokeObjectURL(imageUrlRef.current)
-        imageUrlRef.current = null
-      }
-    }
-  }, [])
+    if (!context || !image || !imageUrl) return
+    const element = screenImageRef.current
+    if (!element) return
 
-  // Keep the fullscreen overlays hidden until the frozen frame is ready;
-  // showing them earlier reveals the dark loading surface as a screen flash.
+    let cancelled = false
+    const reveal = (): void => {
+      if (cancelled) return
+      notifyOverlayReady()
+    }
+    element
+      .decode()
+      .catch(() => undefined)
+      .then(() => window.setTimeout(reveal, 0))
+    return () => {
+      cancelled = true
+    }
+  }, [context, image, imageUrl, notifyOverlayReady])
+
   useEffect(() => {
     if (!loadError) return
     const timer = window.setTimeout(notifyOverlayReady, 0)
     return () => window.clearTimeout(timer)
   }, [loadError, notifyOverlayReady])
-
-  useEffect(() => {
-    if (!image || !imageUrl || !screenImageRef.current?.complete) return
-    const timer = window.setTimeout(notifyOverlayReady, 0)
-    return () => window.clearTimeout(timer)
-  }, [image, imageUrl, notifyOverlayReady])
 
   const updateAnnotations = useCallback((next: Annotation[]) => {
     annotationsRef.current = next
@@ -867,8 +872,8 @@ export function ScreenshotOverlay({
         className="shot-screen"
         src={imageUrl}
         alt=""
+        crossOrigin="anonymous"
         draggable={false}
-        onLoad={notifyOverlayReady}
       />
 
       {dimStyles.map((style, index) => (

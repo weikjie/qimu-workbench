@@ -8,6 +8,7 @@ import {
   globalShortcut,
   ipcMain,
   nativeImage,
+  protocol,
   screen,
   systemPreferences,
   type WebContents
@@ -16,6 +17,7 @@ import { randomUUID } from 'node:crypto'
 import { writeFile } from 'node:fs/promises'
 import { extname, join } from 'node:path'
 import { IPC } from '../shared/api'
+import { SCREENSHOT_FRAME_HOST, SCREENSHOT_FRAME_SCHEME } from '../shared/assets'
 import type {
   ScreenshotActionResult,
   ScreenshotDisplayInfo,
@@ -27,13 +29,22 @@ import type {
 import type { OpenResult } from '../shared/types'
 
 const PRELOAD_PATH = join(__dirname, '../preload/index.js')
-const RENDERER_HTML = join(__dirname, '../renderer/index.html')
+const SHOT_PAGE = 'shot.html'
+const PIN_PAGE = 'pin.html'
 const MAX_PNG_BYTES = 128 * 1024 * 1024
 const COLOR_VALUE = /^(#[0-9a-fA-F]{6}|rgb\(\d{1,3}, \d{1,3}, \d{1,3}\))$/
+/** Reveals an overlay that never reports a painted frame. The frozen frame is
+ * normally ready in well under a second; this only keeps a stuck session from
+ * becoming an invisible, unresponsive window. */
+const PAINT_TIMEOUT_MS = 6_000
+/** A frozen frame is dropped once the overlay has painted it, so the capture
+ * session never holds full-resolution bitmaps longer than necessary. */
+const FRAME_RELEASE_DELAY_MS = 1_000
 
 interface FrozenDisplay {
   info: ScreenshotDisplayInfo
-  png: Buffer
+  /** Native frame for this display. Released after the overlay paints it. */
+  frame: Electron.NativeImage | null
 }
 
 interface CaptureSession {
@@ -42,6 +53,9 @@ interface CaptureSession {
   overlays: Map<number, BrowserWindow>
   activeDisplayId: number
   closing: boolean
+  /** Resolves once every display has a frozen frame; never rejects. */
+  capture: Promise<void>
+  captureError: Error | null
 }
 
 interface PinWindowRecord {
@@ -64,6 +78,7 @@ const SHORTCUT_CANDIDATES = [
 let session: CaptureSession | null = null
 let captureInProgress = false
 let ipcRegistered = false
+let protocolRegistered = false
 let shortcutLabel: string | null = null
 const pinWindows = new Map<string, PinWindowRecord>()
 
@@ -88,6 +103,9 @@ function bytesOf(value: unknown): Uint8Array | null {
 }
 
 function arrayBufferOf(buffer: Buffer): ArrayBuffer {
+  if (buffer.byteOffset === 0 && buffer.byteLength === buffer.buffer.byteLength) {
+    return buffer.buffer as ArrayBuffer
+  }
   return buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.byteLength) as ArrayBuffer
 }
 
@@ -170,17 +188,22 @@ async function savePngWithDialog(
   }
 }
 
-function loadRendererPage(window: BrowserWindow, query: Record<string, string>): void {
+function loadRendererPage(
+  window: BrowserWindow,
+  page: string,
+  query: Record<string, string>
+): void {
   const devUrl = process.env['ELECTRON_RENDERER_URL']
   if (devUrl) {
-    const url = new URL(devUrl)
+    const base = devUrl.endsWith('/') ? devUrl : `${devUrl}/`
+    const url = new URL(page, base)
     for (const [key, value] of Object.entries(query)) {
       url.searchParams.set(key, value)
     }
     void window.loadURL(url.toString())
     return
   }
-  void window.loadFile(RENDERER_HTML, { query })
+  void window.loadFile(join(__dirname, '../renderer', page), { query })
 }
 
 function closeSession(target: CaptureSession): void {
@@ -251,8 +274,8 @@ function revealOverlay(
   overlay.setAlwaysOnTop(true, 'screen-saver')
 }
 
-function createOverlayWindow(target: CaptureSession, frozen: FrozenDisplay): BrowserWindow {
-  const { bounds } = frozen.info
+function createOverlayWindow(target: CaptureSession, display: Electron.Display): BrowserWindow {
+  const { bounds } = display
   const overlay = new BrowserWindow({
     x: bounds.x,
     y: bounds.y,
@@ -290,36 +313,43 @@ function createOverlayWindow(target: CaptureSession, frozen: FrozenDisplay): Bro
   overlay.setMenu(null)
   overlay.setAlwaysOnTop(true, 'screen-saver')
 
-  target.overlays.set(frozen.info.id, overlay)
+  target.overlays.set(display.id, overlay)
+  let paintTimeout: NodeJS.Timeout | null = null
   overlay.webContents.on('render-process-gone', (_event, details) => {
     console.error('[workbench] screenshot renderer gone:', details.reason)
+    if (!overlay.isDestroyed()) overlay.destroy()
   })
 
   overlay.on('closed', () => {
-    if (target.overlays.get(frozen.info.id) === overlay) {
-      target.overlays.delete(frozen.info.id)
+    if (paintTimeout) clearTimeout(paintTimeout)
+    if (target.overlays.get(display.id) === overlay) {
+      target.overlays.delete(display.id)
     }
     if (!target.closing && target.overlays.size === 0) {
       closeSession(target)
     }
   })
 
-  // The renderer asks to reveal itself once the frozen frame is painted.
-  // Do not show the window on ready-to-show: that exposes the dark loading
-  // surface for a moment, which looks like the screen flashing.
-  const revealFallback = setTimeout(() => {
-    revealOverlay(target, frozen.info.id, overlay)
-  }, 1500)
-  overlay.once('closed', () => clearTimeout(revealFallback))
+  // The renderer asks to reveal itself once the frozen frame is painted, so
+  // intermediate surfaces never reach the user. If it never arrives, the
+  // overlay is revealed anyway (its shell is already dark) so the session can
+  // still be cancelled with Esc instead of becoming an invisible trap.
+  paintTimeout = setTimeout(() => {
+    if (target.closing || overlay.isDestroyed() || overlay.isVisible()) return
+    console.warn('[workbench] screenshot overlay did not paint in time; revealing it.')
+    revealOverlay(target, display.id, overlay)
+  }, PAINT_TIMEOUT_MS)
 
-  overlay.webContents.on('did-fail-load', (_event, _code, description) => {
-    console.error('[workbench] screenshot overlay failed to load:', description)
+  overlay.webContents.on('did-fail-load', (_event, code, description, url, isMainFrame) => {
+    if (!isMainFrame) return
+    console.error('[workbench] screenshot overlay failed to load:', description, code, url)
+    if (!overlay.isDestroyed()) overlay.destroy()
   })
 
-  loadRendererPage(overlay, {
+  loadRendererPage(overlay, SHOT_PAGE, {
     mode: 'shot',
     session: target.id,
-    display: String(frozen.info.id)
+    display: String(display.id)
   })
 
   return overlay
@@ -367,7 +397,7 @@ function findPendingSource(
   return bestIndex
 }
 
-async function captureDisplays(): Promise<{
+async function captureDisplays(displays: Electron.Display[]): Promise<{
   activeDisplayId: number
   frozen: FrozenDisplay[]
 }> {
@@ -377,9 +407,6 @@ async function captureDisplays(): Promise<{
   ) {
     throw new Error('需要在“系统设置 → 隐私与安全性 → 屏幕录制”中允许栖木工作台截取屏幕。')
   }
-
-  const displays = screen.getAllDisplays()
-  if (displays.length === 0) throw new Error('没有找到可截取的屏幕。')
 
   const cursorDisplay = screen.getDisplayNearestPoint(screen.getCursorScreenPoint())
   const maxWidth = Math.max(
@@ -424,14 +451,16 @@ async function captureDisplays(): Promise<{
     }
   }
 
+  // The native frame is kept as-is: encoding it to PNG blocks the main process
+  // for hundreds of milliseconds per display (much longer on 4K screens and
+  // slow CPUs) while the overlay windows are still starting up. The renderer
+  // streams the raw bitmap through the screenshot frame protocol instead.
   const frozen: FrozenDisplay[] = []
   for (const display of displays) {
     const source = matched.get(display.id)
     if (!source) continue
     const size = source.thumbnail.getSize()
     if (size.width <= 0 || size.height <= 0) continue
-    const png = source.thumbnail.toPNG()
-    if (png.length === 0) continue
     frozen.push({
       info: {
         id: display.id,
@@ -442,7 +471,7 @@ async function captureDisplays(): Promise<{
         imageWidth: size.width,
         imageHeight: size.height
       },
-      png
+      frame: source.thumbnail
     })
   }
 
@@ -453,13 +482,6 @@ async function captureDisplays(): Promise<{
   const activeDisplayId = frozen.some((item) => item.info.id === cursorDisplay.id)
     ? cursorDisplay.id
     : frozen[0]!.info.id
-
-  // The active display is created last so that focus naturally lands on it.
-  frozen.sort((a, b) => {
-    if (a.info.id === activeDisplayId) return 1
-    if (b.info.id === activeDisplayId) return -1
-    return 0
-  })
 
   return { activeDisplayId, frozen }
 }
@@ -474,23 +496,56 @@ export async function startScreenshot(): Promise<OpenResult> {
 
   captureInProgress = true
   try {
-    const { activeDisplayId, frozen } = await captureDisplays()
+    const displays = screen.getAllDisplays()
+    if (displays.length === 0) throw new Error('没有找到可截取的屏幕。')
+
+    const cursorDisplay = screen.getDisplayNearestPoint(screen.getCursorScreenPoint())
+    const previewDisplayId = displays.some((display) => display.id === cursorDisplay.id)
+      ? cursorDisplay.id
+      : displays[0]!.id
+
     const created: CaptureSession = {
       id: randomUUID(),
       displays: new Map(),
       overlays: new Map(),
-      activeDisplayId,
-      closing: false
+      activeDisplayId: previewDisplayId,
+      closing: false,
+      capture: Promise.resolve(),
+      captureError: null
     }
 
-    for (const item of frozen) {
-      created.displays.set(item.info.id, item)
-    }
+    // Capture and overlay boot run together: spawning one renderer per display
+    // is the slowest part on low-memory machines, so it must not wait for the
+    // screen grab. The overlays stay hidden until they can paint the frame.
+    created.capture = captureDisplays(displays)
+      .then(({ activeDisplayId, frozen }) => {
+        if (created.closing) return
+        created.activeDisplayId = activeDisplayId
+        for (const item of frozen) created.displays.set(item.info.id, item)
+        // A display without a frozen frame can never paint; drop its overlay.
+        for (const [displayId, overlay] of created.overlays) {
+          if (created.displays.has(displayId)) continue
+          if (!overlay.isDestroyed()) overlay.destroy()
+        }
+      })
+      .catch((error: unknown) => {
+        created.captureError =
+          error instanceof Error ? error : new Error('截图失败，请稍后重试。')
+        console.error('[workbench] screenshot capture failed:', created.captureError)
+        if (!created.closing) closeSession(created)
+      })
 
     session = created
-    for (const item of frozen) {
+
+    // The active display is created last so focus naturally lands on it.
+    const ordered = [...displays].sort((a, b) => {
+      if (a.id === created.activeDisplayId) return 1
+      if (b.id === created.activeDisplayId) return -1
+      return 0
+    })
+    for (const display of ordered) {
       try {
-        createOverlayWindow(created, item)
+        createOverlayWindow(created, display)
       } catch (error) {
         console.error('[workbench] could not create screenshot overlay:', error)
       }
@@ -500,6 +555,11 @@ export async function startScreenshot(): Promise<OpenResult> {
       closeSession(created)
       return { ok: false, message: '无法打开截图窗口，请稍后重试。' }
     }
+
+    await created.capture
+    if (created.captureError) throw created.captureError
+    // Overlays that fail to load close themselves before the capture finishes.
+    if (created.closing) return { ok: false, message: '截图窗口未能打开，请稍后重试。' }
 
     return { ok: true }
   } catch (error) {
@@ -604,7 +664,7 @@ function createPinWindow(
     pin.showInactive()
   })
 
-  loadRendererPage(pin, { mode: 'pin', pin: pinId })
+  loadRendererPage(pin, PIN_PAGE, { mode: 'pin', pin: pinId })
   return pin
 }
 
@@ -763,12 +823,84 @@ async function pinAction(
   return savePngWithDialog(pin.window, pin.png)
 }
 
+/** Builds a 32-bit top-down BMP header around a raw BGRA frame. Chromium
+ * decodes the wrapped bitmap off the main thread, which keeps capture latency
+ * independent of the screen size. */
+function bmpFileHeader(width: number, height: number): Buffer {
+  const header = Buffer.alloc(54)
+  const pixelBytes = width * height * 4
+  header.write('BM', 0, 'ascii')
+  header.writeUInt32LE(54 + pixelBytes, 2)
+  header.writeUInt32LE(54, 10)
+  header.writeUInt32LE(40, 14)
+  header.writeInt32LE(width, 18)
+  // A negative height marks the rows as top-down, matching Electron's bitmaps.
+  header.writeInt32LE(-height, 22)
+  header.writeUInt16LE(1, 26)
+  header.writeUInt16LE(32, 28)
+  header.writeUInt32LE(pixelBytes, 34)
+  header.writeInt32LE(2835, 38)
+  header.writeInt32LE(2835, 42)
+  return header
+}
+
+function releaseFrozenFrame(target: CaptureSession, displayId: number): void {
+  const frozen = target.displays.get(displayId)
+  if (frozen) frozen.frame = null
+}
+
+function registerFrameProtocol(): void {
+  if (protocolRegistered) return
+  protocolRegistered = true
+
+  protocol.handle(SCREENSHOT_FRAME_SCHEME, (request) => {
+    const notFound = (): Response => new Response(null, { status: 404 })
+    try {
+      const url = new URL(request.url)
+      if (url.hostname !== SCREENSHOT_FRAME_HOST) return notFound()
+      const [sessionId, rawDisplayId] = url.pathname.replace(/^\/+/, '').split('/')
+      const displayId = Number(rawDisplayId)
+      if (!sessionId || !Number.isInteger(displayId)) return notFound()
+      if (!session || session.id !== sessionId || session.closing) return notFound()
+      const frame = session.displays.get(displayId)?.frame
+      if (!frame) return notFound()
+      const size = frame.getSize()
+      if (size.width <= 0 || size.height <= 0) return notFound()
+
+      const header = bmpFileHeader(size.width, size.height)
+      const bitmap = frame.toBitmap()
+      // The header and the bitmap are separate chunks so the raw frame is
+      // streamed without another full-size concatenation in the main process.
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(header)
+          controller.enqueue(bitmap)
+          controller.close()
+        }
+      })
+
+      return new Response(body, {
+        status: 200,
+        headers: {
+          'content-type': 'image/bmp',
+          'cache-control': 'no-store',
+          'access-control-allow-origin': '*'
+        }
+      })
+    } catch (error) {
+      console.warn('[workbench] screenshot frame request failed:', error)
+      return new Response(null, { status: 500 })
+    }
+  })
+}
+
 /** Registers the screenshot IPC handlers. Safe to call once. */
 export function registerScreenshotIpc(deps: {
   isMainWindowSender: (sender: WebContents) => boolean
 }): void {
   if (ipcRegistered) return
   ipcRegistered = true
+  registerFrameProtocol()
 
   ipcMain.handle(IPC.screenshotStart, async (event) => {
     if (!deps.isMainWindowSender(event.sender)) throw new Error('Untrusted sender')
@@ -787,12 +919,21 @@ export function registerScreenshotIpc(deps: {
     if (!sessionId || displayId === null) return null
     const current = requireOverlay(event.sender, sessionId, displayId)
     if (!current) return null
+
+    // Overlays boot in parallel with the screen grab, so the frozen frame may
+    // not exist yet; the capture promise resolves as soon as it does.
+    await current.current.capture
+    if (current.current.closing || current.overlay.isDestroyed()) return null
+    if (current.overlay.webContents !== event.sender) return null
     const frozen = current.current.displays.get(displayId)
-    if (!frozen) return null
+    if (!frozen || !frozen.frame) return null
+
     return {
       session: toSessionInfo(current.current),
       display: { ...frozen.info },
-      png: arrayBufferOf(frozen.png)
+      imageUrl: `${SCREENSHOT_FRAME_SCHEME}://${SCREENSHOT_FRAME_HOST}/${encodeURIComponent(
+        current.current.id
+      )}/${displayId}`
     }
   })
 
@@ -817,6 +958,16 @@ export function registerScreenshotIpc(deps: {
     const current = requireOverlay(event.sender, sessionId, displayId)
     if (!current) return
     revealOverlay(current.current, displayId, current.overlay)
+    // The overlay now owns the decoded frame; the native copy is no longer
+    // needed. Give both image requests a moment to be served first. In
+    // development the frame is kept for the whole session so renderer reloads
+    // can still read it back.
+    if (app.isPackaged) {
+      const releaseTimer = setTimeout(() => {
+        if (!current.current.closing) releaseFrozenFrame(current.current, displayId)
+      }, FRAME_RELEASE_DELAY_MS)
+      if (releaseTimer.unref) releaseTimer.unref()
+    }
   })
 
   ipcMain.handle(IPC.screenshotFinish, async (event, payload) => {

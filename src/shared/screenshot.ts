@@ -45,8 +45,9 @@ export interface ScreenshotSessionInfo {
 export interface ScreenshotOverlayContext {
   session: ScreenshotSessionInfo
   display: ScreenshotDisplayInfo
-  /** PNG bytes of the frozen screen for this display, at its native scale. */
-  png: ArrayBuffer
+  /** URL of the frozen screen for this display, served as a raw bitmap so the
+   * renderer never has to wait for a PNG encode. */
+  imageUrl: string
 }
 
 export type ScreenshotAction = 'copy' | 'save' | 'pin'

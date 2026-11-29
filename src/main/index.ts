@@ -2,7 +2,12 @@ import { app, BrowserWindow, Menu, Tray, clipboard, ipcMain, protocol, shell } f
 import { join } from 'node:path'
 import { writeFile } from 'node:fs/promises'
 import { IPC } from '../shared/api'
-import { EXTERNAL_ASSET_HOST, EXTERNAL_ASSET_SCHEME, NOTE_ASSET_HOST } from '../shared/assets'
+import {
+  EXTERNAL_ASSET_HOST,
+  EXTERNAL_ASSET_SCHEME,
+  NOTE_ASSET_HOST,
+  SCREENSHOT_FRAME_SCHEME
+} from '../shared/assets'
 import { detectBrowsers, listBrowserInfo, openExternalUrl, openInBrowser } from './browsers'
 import { configureAppDataPaths, getAppDataPaths } from './data-paths'
 import {
@@ -31,6 +36,12 @@ protocol.registerSchemesAsPrivileged([
   {
     scheme: EXTERNAL_ASSET_SCHEME,
     privileges: { standard: true, secure: true }
+  },
+  {
+    // Frozen screen frames are streamed straight into the capture overlay as
+    // raw bitmaps; `corsEnabled` keeps the image usable as a canvas source.
+    scheme: SCREENSHOT_FRAME_SCHEME,
+    privileges: { standard: true, secure: true, corsEnabled: true }
   }
 ])
 
@@ -384,7 +395,6 @@ app.whenReady().then(async () => {
   app.setAppUserModelId('com.qimu.workbench')
   Menu.setApplicationMenu(null)
   registerExternalAssetProtocol()
-  await detectBrowsers()
   registerIpc()
   registerScreenshotIpc({
     isMainWindowSender: (sender) => Boolean(mainWindow && sender === mainWindow.webContents)
@@ -392,6 +402,13 @@ app.whenReady().then(async () => {
   registerScreenshotShortcut()
   createTray()
   await createWindow()
+
+  // Browser discovery shells out to the registry. It is only needed once the
+  // link picker opens, so it warms up after the workbench window is up instead
+  // of delaying the first paint.
+  void detectBrowsers().catch((error: unknown) => {
+    console.warn('[workbench] browser detection failed:', error)
+  })
 
   if (initialMarkdownPaths.length > 0) {
     void acceptMarkdownFiles(initialMarkdownPaths)

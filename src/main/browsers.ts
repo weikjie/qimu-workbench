@@ -19,6 +19,7 @@ interface DetectedBrowser extends BrowserInfo {
 }
 
 let cache: DetectedBrowser[] | null = null
+let pending: Promise<DetectedBrowser[]> | null = null
 
 function platformPaths(winPaths: string[], macPaths: string[], linuxPaths: string[]): string[] {
   if (process.platform === 'win32') return winPaths
@@ -144,9 +145,7 @@ async function registryExecutable(exeName: string): Promise<string | null> {
 }
 
 /** Detects installed desktop browsers without asking the user to locate them. */
-export async function detectBrowsers(): Promise<DetectedBrowser[]> {
-  if (cache) return cache
-
+async function detectBrowsersOnce(): Promise<DetectedBrowser[]> {
   const found: DetectedBrowser[] = []
   const seenIds = new Set<string>()
 
@@ -192,8 +191,24 @@ export async function detectBrowsers(): Promise<DetectedBrowser[]> {
     })
   )
 
-  cache = found
   return found
+}
+
+/** Detects installed desktop browsers, sharing one scan between concurrent
+ * callers and caching the result for the session. */
+export function detectBrowsers(): Promise<DetectedBrowser[]> {
+  if (cache) return Promise.resolve(cache)
+  pending ??= detectBrowsersOnce()
+    .then((found) => {
+      cache = found
+      return found
+    })
+    .catch((error: unknown) => {
+      // Let a later caller retry instead of caching the failure forever.
+      pending = null
+      throw error
+    })
+  return pending
 }
 
 export async function listBrowserInfo(): Promise<BrowserInfo[]> {

@@ -30,6 +30,21 @@ export default defineConfig({
         '@shared': resolve('src/shared')
       }
     },
+    build: {
+      // electron-vite leaves renderer output unminified by default. Shipping
+      // minified chunks cuts the work a low-end machine does on every window
+      // boot (the capture overlay is its own window and benefits most).
+      minify: 'oxc',
+      rollupOptions: {
+        // Capture overlays and pinned images boot from their own tiny shells
+        // instead of loading the workbench application bundle.
+        input: {
+          index: resolve('src/renderer/index.html'),
+          shot: resolve('src/renderer/shot.html'),
+          pin: resolve('src/renderer/pin.html')
+        }
+      }
+    },
     plugins: [react()]
   }
 })

@@ -74,6 +74,8 @@ Windows 10 / 11 的默认应用由系统保护，安装程序只能注册应用�
 
 按 `F1`、点击顶栏的相机按钮，或使用托盘菜单中的 **截图** 开始截图。应用会先冻结当前屏幕，然后覆盖一层框选界面：
 
+> 覆盖层只在冻结画面绘制完成后才显示。截屏与框选窗口的启动是并行进行的，冻结画面以原始位图直接流式送入覆盖层，省去了 PNG 编码与剪贴板式的中转，因此在配置较低的电脑上也不会出现“黑屏 → 白屏 → 正在准备截图”的中间闪烁。
+
 1. 移动光标时，光标旁会实时显示其附近的 5× 正方形放大预览，预览中的 1px 十字线交叉点就是光标所在像素；预览下方显示该像素的颜色和快捷键提示，按 `Shift` 切换 HEX / RGB 格式，按 `C` 复制当前色值。随后拖动鼠标框选截图区域，也可以直接在任意一块屏幕上开始框选。
 2. 框选完成后，选区四边和四角会出现八个控制点，拖动它们可以继续调整截图范围；工具栏会跟随选区移动。
 3. 框选完成后显示标注工具栏，支持矩形、直线、圆形、画笔、箭头、文本和马赛克，可调整颜色、线条粗细、文本字号与马赛克程度。聚焦标注界面时，`R` / `L` / `E` / `P` / `A` / `T` / `M` 可快速切换工具，`Ctrl+Z` 撤销、`Ctrl+Shift+Z` 重做。
@@ -123,7 +125,13 @@ Windows 10 / 11 的默认应用由系统保护，安装程序只能注册应用�
 - 图片清理：保存笔记和启动时，主进程会核对所有笔记正文与各自图片目录（`notes/img/<笔记名>/`），删除不再被任何笔记引用的图片文件；刚粘贴、引用尚未保存的图片会短暂保留，避免误删。其他文件和目录本身不会被清理。
 - 链接保护：只接受 `http://` / `https://` 地址；浏览器打开目标只能来自主进程探测到的可执行文件，渲染层无法传入任意命令路径；Markdown 预览经 DOMPurify 清洗，外部链接交给系统打开。
 - 浏览器探测：优先检查各平台常见安装路径，Windows 下再通过注册表 `App Paths` 兜底，结果在本次运行内缓存。
-- 截图保护：截图会话由主进程按显示器创建；覆盖层只能凭当前会话 ID 和本窗口的显示器 ID 读取对应的冻结画面，复制、保存、贴图等动作都由主进程校验并执行，渲染层无法指定任意文件路径。截图与贴图画面只在本机内存和剪贴板 / 用户选择的本地文件中流转，不会上传网络。
+- 截图保护：截图会话由主进程按显示器创建；覆盖层只能凭当前会话 ID 和本窗口的显示器 ID 读取对应的冻结画面，复制、保存、贴图等动作都由主进程校验并执行，渲染层无法指定任意文件路径。`qimu-shot` 协议按会话 ID 与显示器 ID 匹配冻结画面，覆盖层绘制完成后立即释放主进程中的原始位图，不能作为通用画面读取接口。截图与贴图画面只在本机内存和剪贴板 / 用户选择的本地文件中流转，不会上传网络。
+
+## 性能设计
+
+- 截图覆盖层与贴图窗口各自使用独立的轻量入口（`shot.html` / `pin.html`），不加载工作台视图、Markdown 解析和主样式表；截屏与覆盖层启动并行进行，覆盖层只在冻结画面绘制完成后显示。
+- 渲染产物默认压缩；工作台窗口、截图覆盖层与贴图窗口共用同一份 React 运行时，避免重复下载和编译。
+- 启动时不再同步探测浏览器；注册表扫描放到窗口就绪之后，避免拖慢首次绘制。
 
 ## 目录结构
 
@@ -148,26 +156,33 @@ src/
 │  ├─ screenshot.ts        屏幕捕获、截图覆盖层、贴图窗口、剪贴板与保存
 │  └─ browsers.ts          已安装浏览器探测与指定浏览器打开
 ├─ preload/                类型化 contextBridge
-└─ renderer/src/
-   ├─ app/                 应用壳、侧边栏、顶栏、WorkspaceProvider、OpenFilesProvider
-   ├─ features/            业务模块，彼此独立
-   │  ├─ overview/
-   │  ├─ todos/             待办清单与自动换行的快速添加
-   │  ├─ links/             快捷链接、分组与拖动排序
-   │  ├─ notes/
-   │  └─ screenshot/        截图覆盖层、标注工具与贴图窗口
-   ├─ components/
-   │  ├─ ui/               Button、Modal、Toast、Segmented、PriorityBadge 等
-   │  └─ layout/           PageHeader、BrandMark
-   ├─ services/desktop.ts  渲染层唯一与 Electron 通信的入口
-   ├─ hooks/               浏览器探测、文本框自动增高等可复用 React hooks
-   ├─ lib/                 格式化、URL、Markdown、优先级等纯函数
-   ├─ theme/               ThemeProvider 与主题注册表
-   └─ styles/
-      ├─ tokens.css        字体、间距、圆角、动效等非颜色 token
-      ├─ tones.css         快捷链接品牌色
-      ├─ base.css          全局重置
-      └─ themes/light.css  当前浅色主题的语义颜色 token
+└─ renderer/
+   ├─ index.html           工作台窗口入口
+   ├─ shot.html            截图覆盖层入口（固定深色底，首帧不闪白）
+   ├─ pin.html             贴图窗口入口（透明底）
+   └─ src/
+      ├─ main.tsx          工作台渲染入口
+      ├─ overlay.tsx       截图覆盖层 / 贴图窗口的轻量渲染入口
+      ├─ app/              应用壳、侧边栏、顶栏、WorkspaceProvider、OpenFilesProvider
+      ├─ features/         业务模块，彼此独立
+      │  ├─ overview/
+      │  ├─ todos/         待办清单与自动换行的快速添加
+      │  ├─ links/         快捷链接、分组与拖动排序
+      │  ├─ notes/
+      │  └─ screenshot/    截图覆盖层、标注工具与贴图窗口
+      ├─ components/
+      │  ├─ ui/            Button、Modal、Toast、Segmented、PriorityBadge 等
+      │  └─ layout/        PageHeader、BrandMark
+      ├─ services/desktop.ts  渲染层唯一与 Electron 通信的入口
+      ├─ hooks/            浏览器探测、文本框自动增高等可复用 React hooks
+      ├─ lib/              格式化、URL、Markdown、优先级等纯函数
+      ├─ theme/            ThemeProvider 与主题注册表
+      └─ styles/
+         ├─ tokens.css     字体、间距、圆角、动效等非颜色 token
+         ├─ tones.css      快捷链接品牌色
+         ├─ base.css       全局重置
+         ├─ animations.css 共享动效（载入旋转等）
+         └─ themes/light.css  当前浅色主题的语义颜色 token
 ```
 
 ### 分层原则
