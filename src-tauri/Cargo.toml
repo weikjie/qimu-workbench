@@ -1,6 +1,6 @@
 [package]
 name = "qimu-workbench"
-version = "0.4.0"
+version = "0.4.1"
 description = "栖木工作台 — 安静、本地优先的桌面效率空间"
 authors = ["Workbench"]
 license = "Apache-2.0"
