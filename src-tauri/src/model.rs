@@ -37,12 +37,15 @@ pub struct QuickLink {
     pub created_at: String,
 }
 
+/// 列表里的一条笔记：**只有摘要，没有正文**。
+/// 正文由 note_load 按需读取，避免把整个笔记库常驻在两个进程的堆里。
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
-pub struct MarkdownNote {
+pub struct NoteSummary {
     pub id: String,
     pub title: String,
-    pub content: String,
+    #[serde(default)]
+    pub excerpt: String,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -59,7 +62,7 @@ pub struct WorkspaceData {
     #[serde(default)]
     pub link_groups: Vec<QuickLinkGroup>,
     #[serde(default)]
-    pub notes: Vec<MarkdownNote>,
+    pub notes: Vec<NoteSummary>,
 }
 
 /// 落盘结构：笔记正文单独存成 `.md` 文件，这里只留元数据。
@@ -83,6 +86,9 @@ pub struct PersistedNote {
     pub id: String,
     pub title: String,
     pub file: String,
+    /// 列表摘要缓存：有它启动时就不必把每篇正文读一遍。
+    #[serde(default)]
+    pub excerpt: String,
     pub created_at: String,
     pub updated_at: String,
 }

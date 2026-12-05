@@ -3,6 +3,7 @@ import type {
   ExternalFileFlushInput,
   ExternalFileOpenRequest,
   ExternalFileSaveResult,
+  NoteSummary,
   OpenResult,
   SavePastedImageInput,
   SavePastedImageResult,
@@ -63,6 +64,13 @@ export interface WorkbenchApi {
   notes: {
     /** Opens the folder that stores each note as a real .md file. */
     openFolder(): Promise<OpenResult>
+    /** Allocates a file for a new note and returns its summary. */
+    create(title: string): Promise<NoteSummary>
+    /** Reads one note body on demand. */
+    load(id: string): Promise<string>
+    /** Writes one note body and returns the refreshed summary. */
+    save(id: string, content: string): Promise<NoteSummary>
+    remove(id: string): Promise<void>
   }
   open: {
     link(url: string, browserId: string | null): Promise<OpenResult>

@@ -6,6 +6,7 @@ import type {
   ExternalFileFlushInput,
   ExternalFileOpenRequest,
   ExternalFileSaveResult,
+  NoteSummary,
   OpenResult,
   SavePastedImageInput,
   SavePastedImageResult,
@@ -158,7 +159,12 @@ export const workbench: WorkbenchApi = {
     list: (): Promise<BrowserInfo[]> => invoke('browsers_list')
   },
   notes: {
-    openFolder: (): Promise<OpenResult> => invoke('notes_open_folder')
+    openFolder: (): Promise<OpenResult> => invoke('notes_open_folder'),
+    create: (title: string): Promise<NoteSummary> => invoke('note_create', { title }),
+    load: (id: string): Promise<string> => invoke('note_load', { noteId: id }),
+    save: (id: string, content: string): Promise<NoteSummary> =>
+      invoke('note_save', { noteId: id, content }),
+    remove: (id: string): Promise<void> => invoke('note_remove', { noteId: id })
   },
   open: {
     link: (url: string, browserId: string | null): Promise<OpenResult> =>

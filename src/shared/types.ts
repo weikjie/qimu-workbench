@@ -36,10 +36,15 @@ export interface QuickLinkInput {
   groupId: string | null
 }
 
-export interface MarkdownNote {
+/**
+ * 列表里的一条笔记：**不含正文**。
+ * 正文通过 desktop.notes.load(id) 按需读取，避免整个笔记库常驻前端堆。
+ */
+export interface NoteSummary {
   id: string
   title: string
-  content: string
+  /** 主进程预生成的纯文本摘要，用于列表预览与搜索。 */
+  excerpt: string
   createdAt: string
   updatedAt: string
 }
@@ -49,7 +54,7 @@ export interface WorkspaceData {
   todos: Todo[]
   links: QuickLink[]
   linkGroups: QuickLinkGroup[]
-  notes: MarkdownNote[]
+  notes: NoteSummary[]
 }
 
 export interface BrowserInfo {

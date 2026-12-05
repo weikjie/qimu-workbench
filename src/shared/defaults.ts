@@ -142,14 +142,14 @@ export function createDefaultWorkspace(now = Date.now()): WorkspaceData {
       {
         id: 'seed-note-welcome',
         title: '欢迎来到栖木',
-        content: WELCOME_NOTE,
+        excerpt: WELCOME_NOTE.slice(0, 120).replace(/s+/g, ' ').trim(),
         createdAt: iso(DAY * 0.1),
         updatedAt: iso(DAY * 0.1)
       },
       {
         id: 'seed-note-cheatsheet',
         title: 'Markdown 语法速查',
-        content: CHEATSHEET_NOTE,
+        excerpt: CHEATSHEET_NOTE.slice(0, 120).replace(/s+/g, ' ').trim(),
         createdAt: iso(DAY * 4),
         updatedAt: iso(DAY * 1.2)
       }

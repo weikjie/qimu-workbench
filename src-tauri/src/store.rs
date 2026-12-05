@@ -1,8 +1,10 @@
-//! 工作区持久化：`workspace.json` 只存元数据，每篇笔记是一个真实的 `.md` 文件。
+//! 工作区持久化。
 //!
-//! 与 Electron 版本相比的两处关键差异：
-//! 1. 主进程只记录每篇笔记的内容**哈希**，不再把全部正文常驻内存；
-//! 2. 图片清理移出保存关键路径，改为保存完成后在后台任务里执行。
+//! 设计要点（0.3.1 起）：
+//! * `workspace.json` 只存 **元数据 + 摘要**，正文永远是独立的 `.md` 文件；
+//! * 主进程不持有任何笔记正文，只记录 `(file, title, excerpt, len, hash)`；
+//! * 渲染进程只拿 `NoteSummary[]`，正文按需通过 `note_load` 取；
+//! * 保存走两条独立通道：`save` 写元数据（很小），`note_save` 只写真正改动的那篇。
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -15,7 +17,7 @@ use tokio::sync::Mutex as AsyncMutex;
 use uuid::Uuid;
 
 use crate::model::{
-    MarkdownNote, PersistedNote, PersistedWorkspace, SavePastedImageResult, WorkspaceData,
+    NoteSummary, PersistedNote, PersistedWorkspace, SavePastedImageResult, WorkspaceData,
 };
 
 pub const NOTE_FILE_EXTENSION: &str = ".md";
@@ -25,8 +27,58 @@ const MAX_TODOS: usize = 5000;
 const MAX_LINKS: usize = 2000;
 const MAX_LINK_GROUPS: usize = 100;
 const MAX_NOTES: usize = 2000;
-/// 刚写入的图片在这么长时间内不会被清理，留给「先落盘、后插入引用」的窗口。
+/// 落盘格式版本。改动摘要算法或元数据形状时 +1，旧文件会在启动时重建。
+const WORKSPACE_VERSION: u32 = 7;
+/// 列表摘要保留的字符数，够两个视图分别截 78 / 96。
+const EXCERPT_CHARS: usize = 160;
+/// 刚落盘、还没来得及插入引用的图片，在这段时间内不参与清理。
 const PENDING_IMAGE_TTL: std::time::Duration = std::time::Duration::from_secs(60);
+/// 启动后延迟清理孤儿图片：不要和首屏抢 IO。
+const STARTUP_PRUNE_DELAY: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// 首次启动（没有任何数据文件）时写入的示例笔记。
+const WELCOME_NOTE: &str = "# 欢迎来到栖木
+
+栖木是一间安静的数字工作台，把每天要做的事、常去的地方和正在生长的想法，收在同一个屋檐下。
+
+## 三条小径
+
+1. **待办清单**：写下今天真正重要的事，一次只做一件。
+2. **快捷链接**：把常看的网页放在触手可及的地方，还能指定用哪个浏览器打开。
+3. **Markdown 笔记**：左边书写，右边预览，文字会安静地自动保存。
+
+> 所有内容都只保存在这台设备上。没有账号，也没有云端同步。
+
+愿你的每一天，都有清晰的开始和从容的结束。
+";
+
+const CHEATSHEET_NOTE: &str = "# Markdown 语法速查
+
+## 常用格式
+
+**加粗**、*斜体*、~~删除线~~，以及 `行内代码`。
+
+> 引用一段想记住的话。
+
+## 列表
+
+- 一件小事
+- 另一件小事
+
+1. 第一步
+2. 第二步
+
+## 代码块
+
+```js
+const greeting = '你好，栖木'
+console.log(greeting)
+```
+
+## 图片
+
+粘贴图片会自动存进笔记文件夹并插入引用。
+";
 
 #[derive(Clone, Debug)]
 pub struct AppPaths {
@@ -36,7 +88,7 @@ pub struct AppPaths {
 }
 
 impl AppPaths {
-    /// 与 Electron 版本保持一致，直接复用用户已有的数据目录。
+    /// 与旧版本保持一致，直接复用用户已有的数据目录。
     pub fn discover() -> Self {
         let home = std::env::var_os("USERPROFILE")
             .map(PathBuf::from)
@@ -68,6 +120,7 @@ impl AppPaths {
 struct TrackedNote {
     file: String,
     title: String,
+    excerpt: String,
     content_len: usize,
     content_hash: u64,
 }
@@ -82,6 +135,65 @@ fn hash_str(value: &str) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     value.hash(&mut hasher);
     hasher.finish()
+}
+
+struct ExcerptPatterns {
+    fence: regex::Regex,
+    inline_code: regex::Regex,
+    image_angle: regex::Regex,
+    image_plain: regex::Regex,
+    link: regex::Regex,
+    heading: regex::Regex,
+    bullet: regex::Regex,
+    ordered: regex::Regex,
+    quote: regex::Regex,
+    emphasis: regex::Regex,
+    whitespace: regex::Regex,
+}
+
+fn excerpt_patterns() -> &'static ExcerptPatterns {
+    static PATTERNS: std::sync::OnceLock<ExcerptPatterns> = std::sync::OnceLock::new();
+    PATTERNS.get_or_init(|| ExcerptPatterns {
+        fence: regex::Regex::new(r"(?s)```.*?```").expect("fence regex"),
+        inline_code: regex::Regex::new(r"`([^`]+)`").expect("inline code regex"),
+        image_angle: regex::Regex::new(r"!\[[^\]]*\]\(<[^>]*>\)").expect("image regex"),
+        image_plain: regex::Regex::new(r"!\[[^\]]*\]\([^)]*\)").expect("image regex"),
+        link: regex::Regex::new(r"\[([^\]]+)\]\([^)]*\)").expect("link regex"),
+        heading: regex::Regex::new(r"(?m)^#{1,6}\s+").expect("heading regex"),
+        bullet: regex::Regex::new(r"(?m)^\s*[-*+]\s+").expect("bullet regex"),
+        ordered: regex::Regex::new(r"(?m)^\s*\d+\.\s+").expect("ordered regex"),
+        quote: regex::Regex::new(r"(?m)^>\s?").expect("quote regex"),
+        emphasis: regex::Regex::new(r"[*_~#]").expect("emphasis regex"),
+        whitespace: regex::Regex::new(r"\s+").expect("whitespace regex"),
+    })
+}
+
+/// 列表摘要：把 Markdown 语法剥成纯文本，规则与原来前端 `getExcerpt` 一致。
+/// 摘要由主进程生成并缓存进 `workspace.json`，列表渲染不必再读正文。
+pub fn make_excerpt(content: &str) -> String {
+    let patterns = excerpt_patterns();
+    let text = patterns.fence.replace_all(content, " ");
+    let text = patterns.inline_code.replace_all(&text, "$1");
+    let text = patterns.image_angle.replace_all(&text, " [图片] ");
+    let text = patterns.image_plain.replace_all(&text, " [图片] ");
+    let text = patterns.link.replace_all(&text, "$1");
+    let text = patterns.heading.replace_all(&text, "");
+    let text = patterns.bullet.replace_all(&text, "");
+    let text = patterns.ordered.replace_all(&text, "");
+    let text = patterns.quote.replace_all(&text, "");
+    let text = patterns.emphasis.replace_all(&text, "");
+    let text = patterns.whitespace.replace_all(&text, " ");
+    let trimmed = text.trim();
+
+    let mut out = String::with_capacity(EXCERPT_CHARS * 2);
+    for (index, ch) in trimmed.chars().enumerate() {
+        if index >= EXCERPT_CHARS {
+            out.push('…');
+            break;
+        }
+        out.push(ch);
+    }
+    out
 }
 
 // ------------------------------------------------------------------ 文件名规则
@@ -103,7 +215,9 @@ pub fn title_to_file_stem(title: &str) -> String {
         })
         .collect();
     stem = stem.split_whitespace().collect::<Vec<_>>().join(" ");
-    stem = stem.trim_matches(|ch: char| ch == '.' || ch.is_whitespace()).to_string();
+    stem = stem
+        .trim_matches(|ch: char| ch == '.' || ch.is_whitespace())
+        .to_string();
 
     if stem.is_empty() {
         return "无标题笔记".to_string();
@@ -150,10 +264,9 @@ fn sanitize_stored_note_file(value: &str) -> Option<String> {
     if !candidate.to_lowercase().ends_with(NOTE_FILE_EXTENSION) {
         return None;
     }
-    if candidate
-        .chars()
-        .any(|ch| matches!(ch, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') || (ch as u32) < 0x20)
-    {
+    if candidate.chars().any(|ch| {
+        matches!(ch, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') || (ch as u32) < 0x20
+    }) {
         return None;
     }
     Some(candidate.to_string())
@@ -200,38 +313,75 @@ impl Store {
             .and_then(|inner| inner.tracked.get(note_id).map(|item| item.file.clone()))
     }
 
+    fn tracked_snapshot(&self) -> HashMap<String, TrackedNote> {
+        self.inner
+            .lock()
+            .map(|inner| inner.tracked.clone())
+            .unwrap_or_default()
+    }
+
+    fn summaries(&self) -> Vec<NoteSummary> {
+        let inner = match self.inner.lock() {
+            Ok(inner) => inner,
+            Err(_) => return Vec::new(),
+        };
+        let mut list: Vec<NoteSummary> = inner
+            .tracked
+            .iter()
+            .map(|(id, tracked)| NoteSummary {
+                id: id.clone(),
+                title: tracked.title.clone(),
+                excerpt: tracked.excerpt.clone(),
+                created_at: String::new(),
+                updated_at: String::new(),
+            })
+            .collect();
+        list.sort_by(|a, b| a.title.cmp(&b.title));
+        list
+    }
+
     // -------------------------------------------------------------- 读取
 
+    /// 启动只读 `workspace.json`；正文一律不碰。
     pub async fn load(&self) -> Result<WorkspaceData, String> {
         let _ = self.ensure_dirs();
-        let root = fs::read_to_string(&self.paths.workspace_file).ok();
-        let parsed: Option<PersistedWorkspace> = root
+        let raw = fs::read_to_string(&self.paths.workspace_file).ok();
+        let parsed: Option<PersistedWorkspace> = raw
             .as_deref()
             .filter(|text| !text.trim().is_empty())
             .and_then(|text| serde_json::from_str(text).ok());
 
-        // 兼容旧版本（2 / 3）与损坏文件：回退到笔记目录扫描。
         match parsed {
-            Some(persisted) if persisted.version == 2 || persisted.version == 3 => {
-                let notes = self.hydrate_notes(persisted.notes).await;
-                let link_groups = sanitize_link_groups(persisted.link_groups);
-                let group_ids: HashSet<String> =
-                    link_groups.iter().map(|group| group.id.clone()).collect();
-                let data = WorkspaceData {
-                    version: 1,
-                    todos: sanitize_todos(persisted.todos),
-                    links: sanitize_links(persisted.links, &group_ids),
-                    link_groups,
-                    notes,
-                };
-                self.spawn_prune_all_notes();
+            Some(persisted) if persisted.version >= 2 => {
+                // 旧版本的摘要要么不存在，要么是按旧规则生成的：升级时统一重建。
+                let needs_excerpt = persisted.version < WORKSPACE_VERSION
+                    || persisted.notes.iter().any(|note| note.excerpt.is_empty());
+
+                if needs_excerpt {
+                    let force = persisted.version < WORKSPACE_VERSION;
+                    let filled = self.backfill_excerpts(persisted.notes, force).await;
+                    let data = self.finish_load(filled, persisted.todos, persisted.links, persisted.link_groups);
+                    let _ = self.save(data.clone()).await;
+                    self.spawn_startup_prune();
+                    return Ok(data);
+                }
+
+                let data = self.finish_load(
+                    persisted.notes,
+                    persisted.todos,
+                    persisted.links,
+                    persisted.link_groups,
+                );
+                self.spawn_startup_prune();
                 Ok(data)
             }
             _ => {
-                let mut notes = self.recover_notes_from_directory().await;
-                if notes.is_empty() {
-                    notes = create_seed_notes(&self.paths).await;
-                }
+                let recovered = self.recover_from_directory().await;
+                let notes = if recovered.is_empty() {
+                    self.seed_notes().await
+                } else {
+                    recovered
+                };
                 let data = WorkspaceData {
                     version: 1,
                     todos: Vec::new(),
@@ -240,65 +390,97 @@ impl Store {
                     notes,
                 };
                 let _ = self.save(data.clone()).await;
-                self.spawn_prune_all_notes();
+                self.spawn_startup_prune();
                 Ok(data)
             }
         }
     }
 
-    async fn hydrate_notes(&self, stored: Vec<PersistedNote>) -> Vec<MarkdownNote> {
-        let mut notes = Vec::new();
+    fn finish_load(
+        &self,
+        notes: Vec<PersistedNote>,
+        todos: Vec<crate::model::Todo>,
+        links: Vec<crate::model::QuickLink>,
+        link_groups: Vec<crate::model::QuickLinkGroup>,
+    ) -> WorkspaceData {
         let mut tracked = HashMap::new();
+        let mut summaries = Vec::new();
         let mut used_files: HashSet<String> = HashSet::new();
         let mut used_ids: HashSet<String> = HashSet::new();
 
-        for entry in stored.into_iter().take(MAX_NOTES) {
+        for entry in notes.into_iter().take(MAX_NOTES) {
             let Some(file) = sanitize_stored_note_file(&entry.file) else {
                 continue;
             };
-            if used_files.contains(&file_key(&file)) {
+            if !used_files.insert(file_key(&file)) {
                 continue;
             }
             let mut id = entry.id;
-            if id.is_empty() || used_ids.contains(&id) {
+            if id.is_empty() || !used_ids.insert(id.clone()) {
                 id = Uuid::new_v4().to_string();
+                used_ids.insert(id.clone());
             }
-            used_ids.insert(id.clone());
 
-            let Some((content, updated_at)) = read_note_file(&self.paths, &file).await else {
-                log_warn(format!("note file is missing, skipping note: {file}"));
-                continue;
-            };
-            used_files.insert(file_key(&file));
             tracked.insert(
                 id.clone(),
                 TrackedNote {
                     file: file.clone(),
                     title: entry.title.clone(),
-                    content_len: content.len(),
-                    content_hash: hash_str(&content),
+                    excerpt: entry.excerpt.clone(),
+                    content_len: 0,
+                    content_hash: 0,
                 },
             );
-            notes.push(MarkdownNote {
+            summaries.push(NoteSummary {
                 id,
                 title: entry.title,
-                content,
+                excerpt: entry.excerpt,
                 created_at: entry.created_at,
-                updated_at,
+                updated_at: entry.updated_at,
             });
         }
+
+        let link_groups = sanitize_link_groups(link_groups);
+        let group_ids: HashSet<String> = link_groups.iter().map(|group| group.id.clone()).collect();
+        let data = WorkspaceData {
+            version: 1,
+            todos: sanitize_todos(todos),
+            links: sanitize_links(links, &group_ids),
+            link_groups,
+            notes: summaries,
+        };
 
         if let Ok(mut inner) = self.inner.lock() {
             inner.tracked = tracked;
         }
-        notes
+        data
     }
 
-    async fn recover_notes_from_directory(&self) -> Vec<MarkdownNote> {
-        let mut notes = Vec::new();
+    /// 给没有摘要缓存的老笔记补摘要（只在这一个版本升级里跑一次）。
+    async fn backfill_excerpts(
+        &self,
+        notes: Vec<PersistedNote>,
+        force: bool,
+    ) -> Vec<PersistedNote> {
+        let mut filled = Vec::with_capacity(notes.len());
+        for mut entry in notes {
+            if force || entry.excerpt.is_empty() {
+                if let Some(file) = sanitize_stored_note_file(&entry.file) {
+                    if let Some(content) = read_note_file(&self.paths, &file).await {
+                        entry.excerpt = make_excerpt(&content.0);
+                    }
+                }
+            }
+            filled.push(entry);
+        }
+        filled
+    }
+
+    async fn recover_from_directory(&self) -> Vec<NoteSummary> {
+        let mut summaries = Vec::new();
         let mut tracked = HashMap::new();
         let Ok(mut dir) = tokio::fs::read_dir(&self.paths.notes_dir).await else {
-            return notes;
+            return summaries;
         };
         let mut files = Vec::new();
         while let Ok(Some(entry)) = dir.next_entry().await {
@@ -318,19 +500,21 @@ impl Store {
             };
             let id = Uuid::new_v4().to_string();
             let title = note_file_stem(&file);
+            let excerpt = make_excerpt(&content);
             tracked.insert(
                 id.clone(),
                 TrackedNote {
                     file: file.clone(),
                     title: title.clone(),
+                    excerpt: excerpt.clone(),
                     content_len: content.len(),
                     content_hash: hash_str(&content),
                 },
             );
-            notes.push(MarkdownNote {
+            summaries.push(NoteSummary {
                 id,
                 title,
-                content,
+                excerpt,
                 created_at: updated_at.clone(),
                 updated_at,
             });
@@ -339,43 +523,314 @@ impl Store {
         if let Ok(mut inner) = self.inner.lock() {
             inner.tracked = tracked;
         }
-        notes
+        summaries
     }
 
-    // -------------------------------------------------------------- 保存
+    /// 首次启动写入两篇示例笔记；任何一篇失败都不影响启动。
+    async fn seed_notes(&self) -> Vec<NoteSummary> {
+        let seeds = [
+            ("欢迎来到栖木", WELCOME_NOTE),
+            ("Markdown 语法速查", CHEATSHEET_NOTE),
+        ];
+        let mut summaries = Vec::new();
+        for (title, content) in seeds {
+            let Ok(created) = self.note_create(title).await else {
+                continue;
+            };
+            if self.note_save(&created.id, content).await.is_ok() {
+                if let Some(updated) = self.summary_of(&created.id) {
+                    summaries.push(updated);
+                    continue;
+                }
+            }
+            summaries.push(created);
+        }
+        summaries
+    }
+
+    fn summary_of(&self, note_id: &str) -> Option<NoteSummary> {
+        let snapshot = self
+            .inner
+            .lock()
+            .ok()
+            .and_then(|inner| inner.last_snapshot.clone());
+        let inner = self.inner.lock().ok()?;
+        let tracked = inner.tracked.get(note_id)?;
+        let created_at = snapshot
+            .as_ref()
+            .and_then(|data| data.notes.iter().find(|item| item.id == note_id))
+            .map(|item| item.created_at.clone())
+            .unwrap_or_default();
+        Some(NoteSummary {
+            id: note_id.to_string(),
+            title: tracked.title.clone(),
+            excerpt: tracked.excerpt.clone(),
+            created_at,
+            updated_at: String::new(),
+        })
+    }
+
+    // -------------------------------------------------------------- 正文
+
+    pub async fn note_load(&self, note_id: &str) -> Result<String, String> {
+        let tracked = match self.inner.lock() {
+            Ok(inner) => inner.tracked.get(note_id).cloned(),
+            Err(_) => None,
+        };
+        let Some(tracked) = tracked else {
+            return Err("这篇笔记不存在。".to_string());
+        };
+        read_note_file(&self.paths, &tracked.file)
+            .await
+            .map(|(content, _)| content)
+            .ok_or_else(|| "无法读取笔记文件。".to_string())
+    }
+
+    /// 只写这一篇正文，返回更新后的摘要，交给前端合并进列表。
+    pub async fn note_save(&self, note_id: &str, content: &str) -> Result<NoteSummary, String> {
+        let tracked = match self.inner.lock() {
+            Ok(inner) => inner.tracked.get(note_id).cloned(),
+            Err(_) => None,
+        };
+        let Some(tracked) = tracked else {
+            return Err("这篇笔记不存在。".to_string());
+        };
+
+        let _guard = self.write_lock.lock().await;
+        let excerpt = make_excerpt(content);
+        let updated_at = format_iso(Some(SystemTime::now()));
+
+        if !tracked.matches(content) {
+            write_atomic(&self.paths.note_path(&tracked.file), content)
+                .await
+                .map_err(|error| format!("写入笔记失败：{error}"))?;
+        }
+
+        if let Ok(mut inner) = self.inner.lock() {
+            if let Some(entry) = inner.tracked.get_mut(note_id) {
+                entry.excerpt = excerpt.clone();
+                entry.content_len = content.len();
+                entry.content_hash = hash_str(content);
+            }
+        }
+
+        self.spawn_prune_for_note(tracked.file.clone(), content.to_string());
+
+        Ok(NoteSummary {
+            id: note_id.to_string(),
+            title: tracked.title,
+            excerpt,
+            created_at: String::new(),
+            updated_at,
+        })
+    }
+
+    pub async fn note_create(&self, title: &str) -> Result<NoteSummary, String> {
+        let clean = title.trim().chars().take(300).collect::<String>();
+        let title = if clean.is_empty() {
+            "无标题笔记".to_string()
+        } else {
+            clean
+        };
+
+        let _guard = self.write_lock.lock().await;
+        let used: HashSet<String> = self
+            .tracked_snapshot()
+            .values()
+            .map(|tracked| file_key(&tracked.file))
+            .collect();
+        let file = self
+            .unique_note_file_name(&title_to_file_stem(&title), &used)
+            .await;
+        write_atomic(&self.paths.note_path(&file), "")
+            .await
+            .map_err(|error| format!("无法创建笔记文件：{error}"))?;
+
+        let id = Uuid::new_v4().to_string();
+        let now = format_iso(Some(SystemTime::now()));
+        let summary = NoteSummary {
+            id: id.clone(),
+            title: title.clone(),
+            excerpt: String::new(),
+            created_at: now.clone(),
+            updated_at: now,
+        };
+
+        if let Ok(mut inner) = self.inner.lock() {
+            inner.tracked.insert(
+                id,
+                TrackedNote {
+                    file,
+                    title,
+                    excerpt: String::new(),
+                    content_len: 0,
+                    content_hash: hash_str(""),
+                },
+            );
+        }
+        self.persist_metadata_now().await;
+        Ok(summary)
+    }
+
+    pub async fn note_remove(&self, note_id: &str) -> Result<(), String> {
+        let _guard = self.write_lock.lock().await;
+        let removed = match self.inner.lock() {
+            Ok(mut inner) => inner.tracked.remove(note_id),
+            Err(_) => None,
+        };
+        if let Some(tracked) = removed {
+            let _ = tokio::fs::remove_file(self.paths.note_path(&tracked.file)).await;
+            let _ = tokio::fs::remove_dir_all(self.paths.note_image_dir(&tracked.file)).await;
+        }
+        self.persist_metadata_now().await;
+        Ok(())
+    }
+
+    // -------------------------------------------------------------- 元数据
 
     pub async fn save(&self, data: WorkspaceData) -> Result<(), String> {
         if let Ok(mut inner) = self.inner.lock() {
             inner.last_snapshot = Some(data.clone());
         }
         let _guard = self.write_lock.lock().await;
-        self.persist(data).await
+
+        // 备注：正文由 note_save 负责，这里只落元数据 + 摘要。
+        let safe = sanitize_workspace(data);
+        let mut tracked = self.tracked_snapshot();
+        let mut used: HashSet<String> = HashSet::new();
+        let mut renames: Vec<(String, String)> = Vec::new();
+
+        for note in &safe.notes {
+            let Some(entry) = tracked.get_mut(&note.id) else {
+                continue;
+            };
+            let desired = title_to_file_stem(&note.title);
+            let current = note_file_stem(&entry.file);
+            let renamed = file_key(&current) != file_key(&desired)
+                && file_key(&current) == file_key(&title_to_file_stem(&entry.title));
+            if entry.title != note.title && renamed && !used.contains(&file_key(&desired)) {
+                let next = self.unique_note_file_name(&desired, &used).await;
+                renames.push((entry.file.clone(), next.clone()));
+                entry.file = next;
+            }
+            used.insert(file_key(&entry.file));
+            entry.title = note.title.clone();
+            entry.excerpt = note.excerpt.clone();
+        }
+
+        // 文件名跟着标题走，保持 "笔记文件夹" 对用户可读。
+        for (old_file, new_file) in renames {
+            let from = self.paths.note_path(&old_file);
+            let to = self.paths.note_path(&new_file);
+            if from.exists() {
+                if let Err(error) = tokio::fs::rename(&from, &to).await {
+                    log_warn(format!("could not rename note file: {error}"));
+                }
+            }
+        }
+
+        if let Ok(mut inner) = self.inner.lock() {
+            inner.tracked = tracked;
+        }
+        self.write_metadata_file()
+            .await
+            .map_err(|error| format!("写入工作区失败：{error}"))
     }
 
-    /// 关窗兜底：同步写一次，忽略清理类工作。
-    pub fn flush_sync(&self) {
+    async fn persist_metadata_now(&self) {
+        if let Err(error) = self.write_metadata_file().await {
+            log_warn(format!("could not persist workspace metadata: {error}"));
+        }
+    }
+
+    async fn write_metadata_file(&self) -> std::io::Result<()> {
+        let tracked = self.tracked_snapshot();
         let snapshot = self
             .inner
             .lock()
             .ok()
             .and_then(|inner| inner.last_snapshot.clone());
-        let Some(data) = snapshot else { return };
-        let safe = sanitize_workspace(data);
-        let plans = self.plan_notes_blocking(&safe.notes);
-        for plan in &plans {
-            let unchanged = plan
-                .previous
-                .as_ref()
-                .map(|prev| prev.matches(&plan.note.content))
-                .unwrap_or(false);
-            let path = self.paths.note_path(&plan.file);
-            if !unchanged || !path.exists() {
-                if let Err(error) = write_atomic_blocking(&path, &plan.note.content) {
-                    log_warn(format!("synchronous flush could not write note: {error}"));
+
+        let mut notes: Vec<PersistedNote> = tracked
+            .iter()
+            .map(|(id, entry)| PersistedNote {
+                id: id.clone(),
+                title: entry.title.clone(),
+                file: entry.file.clone(),
+                excerpt: entry.excerpt.clone(),
+                created_at: String::new(),
+                updated_at: String::new(),
+            })
+            .collect();
+        notes.sort_by(|a, b| a.file.cmp(&b.file));
+
+        // 时间戳沿用上一次快照里的值，保证列表排序稳定。
+        if let Some(snapshot) = &snapshot {
+            for note in notes.iter_mut() {
+                if let Some(found) = snapshot.notes.iter().find(|item| item.id == note.id) {
+                    note.created_at = found.created_at.clone();
+                    note.updated_at = found.updated_at.clone();
                 }
             }
         }
-        let persisted = build_persisted(&safe, &plans);
+
+        let (todos, links, link_groups) = match snapshot {
+            Some(snapshot) => (snapshot.todos, snapshot.links, snapshot.link_groups),
+            None => (Vec::new(), Vec::new(), Vec::new()),
+        };
+
+        let persisted = PersistedWorkspace {
+            version: WORKSPACE_VERSION,
+            todos,
+            links,
+            link_groups,
+            notes,
+        };
+        let serialized = serde_json::to_string_pretty(&persisted)
+            .map_err(|error| std::io::Error::new(std::io::ErrorKind::Other, error))?;
+        write_atomic(&self.paths.workspace_file, &serialized).await
+    }
+
+    /// 关窗兜底：同步把元数据落盘（正文在 note_save 时已经写过）。
+    pub fn flush_sync(&self) {
+        let tracked = self.tracked_snapshot();
+        let snapshot = self
+            .inner
+            .lock()
+            .ok()
+            .and_then(|inner| inner.last_snapshot.clone());
+
+        let mut notes: Vec<PersistedNote> = tracked
+            .iter()
+            .map(|(id, entry)| PersistedNote {
+                id: id.clone(),
+                title: entry.title.clone(),
+                file: entry.file.clone(),
+                excerpt: entry.excerpt.clone(),
+                created_at: String::new(),
+                updated_at: String::new(),
+            })
+            .collect();
+        notes.sort_by(|a, b| a.file.cmp(&b.file));
+        if let Some(snapshot) = &snapshot {
+            for note in notes.iter_mut() {
+                if let Some(found) = snapshot.notes.iter().find(|item| item.id == note.id) {
+                    note.created_at = found.created_at.clone();
+                    note.updated_at = found.updated_at.clone();
+                }
+            }
+        }
+        let (todos, links, link_groups) = match snapshot {
+            Some(snapshot) => (snapshot.todos, snapshot.links, snapshot.link_groups),
+            None => (Vec::new(), Vec::new(), Vec::new()),
+        };
+        let persisted = PersistedWorkspace {
+            version: WORKSPACE_VERSION,
+            todos,
+            links,
+            link_groups,
+            notes,
+        };
         if let Ok(serialized) = serde_json::to_string_pretty(&persisted) {
             if let Err(error) = write_atomic_blocking(&self.paths.workspace_file, &serialized) {
                 log_warn(format!("synchronous flush could not write workspace: {error}"));
@@ -383,165 +838,7 @@ impl Store {
         }
     }
 
-    async fn persist(&self, data: WorkspaceData) -> Result<(), String> {
-        self.ensure_dirs().map_err(|error| error.to_string())?;
-        let safe = sanitize_workspace(data);
-        let plans = self.plan_notes(&safe.notes).await;
-
-        for plan in &plans {
-            let unchanged = plan
-                .previous
-                .as_ref()
-                .map(|prev| prev.matches(&plan.note.content))
-                .unwrap_or(false);
-            let path = self.paths.note_path(&plan.file);
-            if unchanged && path.exists() {
-                continue;
-            }
-            write_atomic(&path, &plan.note.content)
-                .await
-                .map_err(|error| format!("写入笔记失败：{error}"))?;
-        }
-
-        let persisted = build_persisted(&safe, &plans);
-        let serialized = serde_json::to_string_pretty(&persisted)
-            .map_err(|error| format!("序列化工作区失败：{error}"))?;
-        write_atomic(&self.paths.workspace_file, &serialized)
-            .await
-            .map_err(|error| format!("写入工作区失败：{error}"))?;
-
-        // 更新追踪表
-        let live_ids: HashSet<String> = plans.iter().map(|plan| plan.note.id.clone()).collect();
-        let mut next_tracked = HashMap::new();
-        for plan in &plans {
-            next_tracked.insert(
-                plan.note.id.clone(),
-                TrackedNote {
-                    file: plan.file.clone(),
-                    title: plan.note.title.clone(),
-                    content_len: plan.note.content.len(),
-                    content_hash: hash_str(&plan.note.content),
-                },
-            );
-        }
-        let mut removed_files = Vec::new();
-        if let Ok(mut inner) = self.inner.lock() {
-            let targets: HashSet<String> =
-                plans.iter().map(|plan| file_key(&plan.file)).collect();
-            for (id, tracked) in inner.tracked.iter() {
-                if !targets.contains(&file_key(&tracked.file)) {
-                    removed_files.push((id.clone(), tracked.file.clone(), live_ids.contains(id)));
-                }
-            }
-            inner.tracked = next_tracked;
-        }
-
-        for (id, file, still_live) in removed_files {
-            let _ = tokio::fs::remove_file(self.paths.note_path(&file)).await;
-            if !still_live {
-                let _ = tokio::fs::remove_dir_all(self.paths.note_image_dir(&file)).await;
-                log_info(format!("removed note images for {id}"));
-            }
-        }
-
-        self.spawn_prune_changed(plans);
-        Ok(())
-    }
-
-    async fn plan_notes(&self, notes: &[MarkdownNote]) -> Vec<NotePlan> {
-        let tracked = self
-            .inner
-            .lock()
-            .map(|inner| inner.tracked.clone())
-            .unwrap_or_default();
-        let mut used: HashSet<String> = HashSet::new();
-        let mut plans = Vec::with_capacity(notes.len());
-
-        for note in notes {
-            let previous = tracked.get(&note.id).cloned();
-            let desired_stem = title_to_file_stem(&note.title);
-            let mut file = previous.as_ref().map(|item| item.file.clone());
-
-            let current_name_matches_title = previous.as_ref().is_some_and(|prev| {
-                let current_stem = note_file_stem(&prev.file);
-                file_key(&current_stem) == file_key(&title_to_file_stem(&prev.title))
-                    && file_key(&current_stem) != file_key(&desired_stem)
-            });
-            let title_changed = previous
-                .as_ref()
-                .map(|prev| prev.title != note.title)
-                .unwrap_or(false);
-
-            match &file {
-                None => {
-                    file = Some(self.unique_note_file_name(&desired_stem, &used).await);
-                }
-                Some(existing) => {
-                    if title_changed && current_name_matches_title {
-                        file = Some(self.unique_note_file_name(&desired_stem, &used).await);
-                    } else if used.contains(&file_key(existing)) {
-                        file = Some(self.unique_note_file_name(&desired_stem, &used).await);
-                    }
-                }
-            }
-
-            let file = file.unwrap_or_else(|| format!("{desired_stem}{NOTE_FILE_EXTENSION}"));
-            used.insert(file_key(&file));
-            plans.push(NotePlan {
-                note: note.clone(),
-                file,
-                previous,
-            });
-        }
-        plans
-    }
-
-    fn plan_notes_blocking(&self, notes: &[MarkdownNote]) -> Vec<NotePlan> {
-        let tracked = self
-            .inner
-            .lock()
-            .map(|inner| inner.tracked.clone())
-            .unwrap_or_default();
-        let mut used: HashSet<String> = HashSet::new();
-        let mut plans = Vec::with_capacity(notes.len());
-        for note in notes {
-            let previous = tracked.get(&note.id).cloned();
-            let mut file = previous.as_ref().map(|item| item.file.clone());
-            if file.is_none() {
-                let desired = title_to_file_stem(&note.title);
-                file = Some(self.unique_note_file_name_blocking(&desired, &used));
-            }
-            let file = file.unwrap_or_else(|| {
-                format!("{}{}", title_to_file_stem(&note.title), NOTE_FILE_EXTENSION)
-            });
-            used.insert(file_key(&file));
-            plans.push(NotePlan {
-                note: note.clone(),
-                file,
-                previous,
-            });
-        }
-        plans
-    }
-
     async fn unique_note_file_name(&self, stem: &str, reserved: &HashSet<String>) -> String {
-        let mut suffix = 1;
-        loop {
-            let candidate = if suffix == 1 {
-                format!("{stem}{NOTE_FILE_EXTENSION}")
-            } else {
-                format!("{stem} ({suffix}){NOTE_FILE_EXTENSION}")
-            };
-            if !reserved.contains(&file_key(&candidate))
-                && !self.paths.note_path(&candidate).exists()
-            {
-                return candidate;
-            }
-            suffix += 1;
-        }
-    }
-
-    fn unique_note_file_name_blocking(&self, stem: &str, reserved: &HashSet<String>) -> String {
         let mut suffix = 1;
         loop {
             let candidate = if suffix == 1 {
@@ -566,6 +863,13 @@ impl Store {
                 .pending_images
                 .insert(format!("{}\\{}", directory.display(), file_name), Instant::now());
         }
+    }
+
+    fn pending_snapshot(&self) -> HashMap<String, Instant> {
+        self.inner
+            .lock()
+            .map(|inner| inner.pending_images.clone())
+            .unwrap_or_default()
     }
 
     pub fn save_note_image(&self, note_id: &str, data: &[u8]) -> SavePastedImageResult {
@@ -602,138 +906,71 @@ impl Store {
     }
 
     pub fn read_note_asset(&self, note_id: &str, source: &str) -> Option<crate::images::ImageAsset> {
-        let file = self.tracked_file(note_id)?;
-        let note_dir = self.paths.note_image_dir(&file);
-        crate::images::read_asset_in(&note_dir, source)
+        // 相对路径是相对 notes 目录的（img/<笔记名>/xxx.png）。
+        // 笔记改名后旧目录仍然存在，所以不能限制在单个笔记目录里找。
+        self.tracked_file(note_id)?;
+        crate::images::read_asset_in(&self.paths.notes_dir, source)
     }
 
     // -------------------------------------------------------------- 后台清理
 
-    fn spawn_prune_all_notes(&self) {
+    /// 只清理刚落盘那篇笔记的图片目录，不再扫全库。
+    fn spawn_prune_for_note(&self, file: String, content: String) {
+        let directory = self.paths.note_image_dir(&file);
+        let pending = self.pending_snapshot();
+        std::thread::spawn(move || {
+            prune_directory(&directory, &content, &pending);
+        });
+    }
+
+    /// 启动后延迟清理孤儿图片（不在首屏路径上，也不读全库正文）。
+    fn spawn_startup_prune(&self) {
         let paths = self.paths.clone();
         let pending = self.pending_snapshot();
         std::thread::spawn(move || {
+            std::thread::sleep(STARTUP_PRUNE_DELAY);
             let root = paths.notes_dir.join("img");
             let Ok(entries) = fs::read_dir(&root) else {
                 return;
             };
-            let directories: Vec<PathBuf> = entries
-                .flatten()
-                .filter(|entry| entry.path().is_dir())
-                .map(|entry| entry.path())
-                .collect();
-            if !directories.is_empty() {
-                prune_images_blocking(&paths, &directories, &pending);
-            }
-        });
-    }
-
-    fn pending_snapshot(&self) -> HashMap<String, Instant> {
-        self.inner
-            .lock()
-            .map(|inner| inner.pending_images.clone())
-            .unwrap_or_default()
-    }
-
-    fn spawn_prune_changed(&self, plans: Vec<NotePlan>) {
-        let mut directories = Vec::new();
-        for plan in &plans {
-            let changed = plan
-                .previous
-                .as_ref()
-                .map(|prev| !prev.matches(&plan.note.content))
-                .unwrap_or(true);
-            if !changed {
-                continue;
-            }
-            directories.push(self.paths.note_image_dir(&plan.file));
-            if let Some(prev) = &plan.previous {
-                if file_key(&prev.file) != file_key(&plan.file) {
-                    directories.push(self.paths.note_image_dir(&prev.file));
+            for entry in entries.flatten() {
+                if !entry.path().is_dir() {
+                    continue;
                 }
+                // 目录名就是笔记文件名 stem，据此定位正文。
+                let stem = entry.file_name().to_string_lossy().to_string();
+                let note_path = paths.note_path(&format!("{stem}{NOTE_FILE_EXTENSION}"));
+                let Ok(bytes) = fs::read(&note_path) else {
+                    continue;
+                };
+                let content = String::from_utf8_lossy(&bytes).to_lowercase();
+                prune_directory(&entry.path(), &content, &pending);
             }
-        }
-        if directories.is_empty() {
-            return;
-        }
-        let store = self.paths.clone();
-        let pending = self.pending_snapshot();
-        // 正文只用于判断「图片是否仍被引用」；放在后台线程里做，避免阻塞保存。
-        std::thread::spawn(move || {
-            crate::store::prune_images_blocking(&store, &directories, &pending);
         });
     }
 }
 
-pub fn prune_images_blocking(
-    paths: &AppPaths,
-    directories: &[PathBuf],
-    pending: &HashMap<String, Instant>,
-) {
-    // 收集所有笔记正文（小写），用于判断引用。
-    let mut haystacks: Vec<String> = Vec::new();
-    if let Ok(entries) = fs::read_dir(&paths.notes_dir) {
-        for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().to_string();
-            if !name.to_lowercase().ends_with(NOTE_FILE_EXTENSION) || !entry.path().is_file() {
-                continue;
-            }
-            if let Ok(bytes) = fs::read(entry.path()) {
-                let text = String::from_utf8_lossy(&bytes).to_lowercase();
-                haystacks.push(text);
-            }
-        }
-    }
-
-    for directory in directories {
-        let Ok(entries) = fs::read_dir(directory) else {
+fn prune_directory(directory: &Path, content_lower: &str, pending: &HashMap<String, Instant>) {
+    let Ok(entries) = fs::read_dir(directory) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if !entry.path().is_file() {
             continue;
-        };
-        for entry in entries.flatten() {
-            if !entry.path().is_file() {
-                continue;
-            }
-            let file_name = entry.file_name().to_string_lossy().to_string();
-            let key = format!("{}\\{}", directory.display(), file_name);
-            let recently_pending = pending
-                .get(&key)
-                .map(|at| at.elapsed() < PENDING_IMAGE_TTL)
-                .unwrap_or(false);
-            if recently_pending {
-                continue;
-            }
-            let lower = file_name.to_lowercase();
-            if haystacks.iter().any(|text| text.contains(&lower)) {
-                continue;
-            }
-            let _ = fs::remove_file(entry.path());
         }
-    }
-}
-
-#[derive(Clone)]
-struct NotePlan {
-    note: MarkdownNote,
-    file: String,
-    previous: Option<TrackedNote>,
-}
-
-fn build_persisted(data: &WorkspaceData, plans: &[NotePlan]) -> PersistedWorkspace {
-    PersistedWorkspace {
-        version: 3,
-        todos: data.todos.clone(),
-        links: data.links.clone(),
-        link_groups: data.link_groups.clone(),
-        notes: plans
-            .iter()
-            .map(|plan| PersistedNote {
-                id: plan.note.id.clone(),
-                title: plan.note.title.clone(),
-                file: plan.file.clone(),
-                created_at: plan.note.created_at.clone(),
-                updated_at: plan.note.updated_at.clone(),
-            })
-            .collect(),
+        let file_name = entry.file_name().to_string_lossy().to_string();
+        let key = format!("{}\\{}", directory.display(), file_name);
+        let recently_pending = pending
+            .get(&key)
+            .map(|at| at.elapsed() < PENDING_IMAGE_TTL)
+            .unwrap_or(false);
+        if recently_pending {
+            continue;
+        }
+        if content_lower.contains(&file_name.to_lowercase()) {
+            continue;
+        }
+        let _ = fs::remove_file(entry.path());
     }
 }
 
@@ -827,31 +1064,6 @@ fn write_atomic_blocking(path: &Path, content: &str) -> std::io::Result<()> {
     }
 }
 
-async fn create_seed_notes(paths: &AppPaths) -> Vec<MarkdownNote> {
-    let _ = tokio::fs::create_dir_all(&paths.notes_dir).await;
-    let seed = [
-        ("欢迎来到栖木", "欢迎来到栖木工作台。\n\n这是一篇笔记，直接写在这里，每次停笔后都会自动保存到本地文件。\n"),
-        ("Markdown 语法速查", "# 标题\n\n**加粗**、*斜体*、`行内代码`\n\n- 列表项\n- 列表项\n\n> 引用一段话\n"),
-    ];
-    let mut notes = Vec::new();
-    let now = format_iso(Some(SystemTime::now()));
-    for (title, content) in seed {
-        let file = format!("{}{}", title_to_file_stem(title), NOTE_FILE_EXTENSION);
-        let path = paths.note_path(&file);
-        if !path.exists() {
-            let _ = write_atomic(&path, content).await;
-        }
-        notes.push(MarkdownNote {
-            id: Uuid::new_v4().to_string(),
-            title: title.to_string(),
-            content: content.to_string(),
-            created_at: now.clone(),
-            updated_at: now.clone(),
-        });
-    }
-    notes
-}
-
 // ------------------------------------------------------------------ 清洗
 
 pub fn sanitize_workspace(data: WorkspaceData) -> WorkspaceData {
@@ -862,7 +1074,7 @@ pub fn sanitize_workspace(data: WorkspaceData) -> WorkspaceData {
         todos: sanitize_todos(data.todos),
         links: sanitize_links(data.links, &group_ids),
         link_groups,
-        notes: sanitize_notes(data.notes),
+        notes: sanitize_summaries(data.notes),
     }
 }
 
@@ -887,7 +1099,9 @@ fn sanitize_todos(input: Vec<crate::model::Todo>) -> Vec<crate::model::Todo> {
         .collect()
 }
 
-fn sanitize_link_groups(input: Vec<crate::model::QuickLinkGroup>) -> Vec<crate::model::QuickLinkGroup> {
+fn sanitize_link_groups(
+    input: Vec<crate::model::QuickLinkGroup>,
+) -> Vec<crate::model::QuickLinkGroup> {
     let mut seen = HashSet::new();
     input
         .into_iter()
@@ -930,14 +1144,11 @@ fn sanitize_links(
         .collect()
 }
 
-fn sanitize_notes(input: Vec<MarkdownNote>) -> Vec<MarkdownNote> {
+fn sanitize_summaries(input: Vec<NoteSummary>) -> Vec<NoteSummary> {
     input
         .into_iter()
         .take(MAX_NOTES)
         .filter_map(|mut note| {
-            if note.content.chars().count() > MAX_NOTE_CHARS {
-                note.content = note.content.chars().take(MAX_NOTE_CHARS).collect();
-            }
             note.title = note.title.trim().chars().take(300).collect();
             if note.title.is_empty() {
                 note.title = "无标题笔记".to_string();
@@ -945,6 +1156,7 @@ fn sanitize_notes(input: Vec<MarkdownNote>) -> Vec<MarkdownNote> {
             if note.id.is_empty() {
                 note.id = Uuid::new_v4().to_string();
             }
+            note.excerpt = note.excerpt.chars().take(EXCERPT_CHARS).collect();
             Some(note)
         })
         .collect()

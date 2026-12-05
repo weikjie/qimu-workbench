@@ -15,7 +15,7 @@ import {
   X
 } from 'lucide-react'
 import { createExternalAssetUrl, createImageMarkdown, createNoteAssetUrl } from '@shared/assets'
-import type { MarkdownNote } from '@shared/types'
+import type { NoteSummary } from '@shared/types'
 import { useOpenFiles } from '../../app/OpenFilesProvider'
 import { useWorkspace } from '../../app/WorkspaceProvider'
 import { Button } from '../../components/ui/Button'
@@ -25,7 +25,7 @@ import { IconButton } from '../../components/ui/IconButton'
 import { Segmented, type SegmentedOption } from '../../components/ui/Segmented'
 import { useToast } from '../../components/ui/Toast'
 import { countCharacters, formatRelativeTime } from '../../lib/format'
-import { getExcerpt, renderMarkdown } from '../../lib/markdown'
+import { renderMarkdown } from '../../lib/markdown'
 import { desktop } from '../../services/desktop'
 import { MarkdownToolbar } from './MarkdownToolbar'
 import './notes.css'
@@ -71,7 +71,8 @@ function clipboardImages(data: DataTransfer): File[] {
 }
 
 export function NotesView(): React.JSX.Element {
-  const { data, saveState, addNote, updateNote, removeNote, saveNow } = useWorkspace()
+  const { data, saveState, addNote, renameNote, updateNoteSummary, removeNote, saveNow } =
+    useWorkspace()
   const {
     files: openFiles,
     activeFile,
@@ -86,7 +87,11 @@ export function NotesView(): React.JSX.Element {
   const [search, setSearch] = useState('')
   const [mode, setMode] = useState<EditorMode>('split')
   const [railCollapsed, setRailCollapsed] = useState(readRailPreference)
-  const [deleteTarget, setDeleteTarget] = useState<MarkdownNote | null>(null)
+  const [deleteTarget, setDeleteTarget] = useState<NoteSummary | null>(null)
+  // 正文不放进全局工作区状态：只有当前这一篇会被加载。
+  const [noteDraft, setNoteDraft] = useState<{ id: string; content: string } | null>(null)
+  const noteSaveTimer = useRef<number | null>(null)
+  const pendingNoteSave = useRef<{ id: string; content: string } | null>(null)
   const titleRef = useRef<HTMLInputElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const selectionRef = useRef({ start: 0, end: 0 })
@@ -103,8 +108,9 @@ export function NotesView(): React.JSX.Element {
   const filteredNotes = useMemo(() => {
     const query = search.trim().toLowerCase()
     if (!query) return sortedNotes
+    // 正文已不在内存里，搜索范围是标题 + 摘要。
     return sortedNotes.filter(
-      (note) => note.title.toLowerCase().includes(query) || note.content.toLowerCase().includes(query)
+      (note) => note.title.toLowerCase().includes(query) || note.excerpt.toLowerCase().includes(query)
     )
   }, [search, sortedNotes])
 
@@ -140,9 +146,49 @@ export function NotesView(): React.JSX.Element {
   }, [activeId])
 
   const activeNote = data.notes.find((note) => note.id === activeId) ?? sortedNotes[0] ?? null
-  const currentContent = activeFile?.content ?? activeNote?.content ?? ''
+  const activeNoteId = activeNote?.id ?? null
+  const noteBody =
+    !activeFile && activeNote && noteDraft && noteDraft.id === activeNote.id ? noteDraft.content : ''
+  const currentContent = activeFile?.content ?? noteBody
   const previewFileId = activeFile?.id ?? null
   const previewNoteId = activeFile ? null : (activeNote?.id ?? null)
+
+  // 切换笔记时才去主进程读这篇的正文。
+  useEffect(() => {
+    if (activeFile || !activeNoteId) {
+      return
+    }
+    let cancelled = false
+    desktop.loadNote(activeNoteId)
+      .then((content) => {
+        if (!cancelled) setNoteDraft({ id: activeNoteId, content })
+      })
+      .catch((error: unknown) => {
+        console.error('Unable to load note body:', error)
+        if (!cancelled) setNoteDraft({ id: activeNoteId, content: '' })
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [activeFile, activeNoteId])
+
+  // 关窗/切走时把还没落盘的正文补一次（尽力而为）。
+  useEffect(() => {
+    const flush = (): void => {
+      const pending = pendingNoteSave.current
+      if (!pending) return
+      pendingNoteSave.current = null
+      void desktop.saveNote(pending.id, pending.content)
+        .then((summary) => updateNoteSummary(summary))
+        .catch(() => undefined)
+    }
+    window.addEventListener('beforeunload', flush)
+    window.addEventListener('pagehide', flush)
+    return () => {
+      window.removeEventListener('beforeunload', flush)
+      window.removeEventListener('pagehide', flush)
+    }
+  }, [updateNoteSummary])
 
   // Pasting an image is asynchronous (the file is written by the main
   // process), so the handler reads the latest content and target through refs.
@@ -195,9 +241,24 @@ export function NotesView(): React.JSX.Element {
     contentRef.current = next
     if (activeFile) {
       updateFileContent(activeFile.id, next)
-    } else if (activeNote) {
-      updateNote(activeNote.id, { content: next })
+      return
     }
+    if (!activeNote) return
+
+    const id = activeNote.id
+    setNoteDraft({ id, content: next })
+    pendingNoteSave.current = { id, content: next }
+    if (noteSaveTimer.current) window.clearTimeout(noteSaveTimer.current)
+    noteSaveTimer.current = window.setTimeout(() => {
+      noteSaveTimer.current = null
+      const pending = pendingNoteSave.current
+      if (!pending) return
+      pendingNoteSave.current = null
+      // 只把这**一篇**的正文发给主进程，不再整库过 IPC。
+      desktop.saveNote(pending.id, pending.content)
+        .then((summary) => updateNoteSummary(summary))
+        .catch((error: unknown) => console.error('Unable to save note body:', error))
+    }, 420)
   }
 
   function toggleRail(): void {
@@ -210,8 +271,12 @@ export function NotesView(): React.JSX.Element {
     }
   }
 
-  function createNote(): void {
-    const id = addNote()
+  async function createNote(): Promise<void> {
+    const id = await addNote()
+    if (!id) {
+      notify('无法新建笔记。', 'error')
+      return
+    }
     selectFile(null)
     setSearch('')
     setActiveId(id)
@@ -413,11 +478,13 @@ export function NotesView(): React.JSX.Element {
     })
   }
 
-  function confirmDelete(): void {
+  async function confirmDelete(): Promise<void> {
     if (!deleteTarget) return
     const deletedId = deleteTarget.id
-    removeNote(deletedId)
+    setDeleteTarget(null)
+    await removeNote(deletedId)
     if (activeId === deletedId) setActiveId(null)
+    if (noteDraft?.id === deletedId) setNoteDraft(null)
     notify('笔记已删除', 'success')
   }
 
@@ -547,7 +614,7 @@ export function NotesView(): React.JSX.Element {
                         </span>
                       </span>
                       <span className="note-rail-item__excerpt">
-                        {getExcerpt(note.content, 78) || '空白笔记'}
+                        {note.excerpt || '空白笔记'}
                       </span>
                     </button>
                   ))}
@@ -617,7 +684,7 @@ export function NotesView(): React.JSX.Element {
                           className="note-editor__title"
                           placeholder="无标题笔记"
                           aria-label="笔记标题"
-                          onChange={(event) => updateNote(activeNote.id, { title: event.target.value })}
+                          onChange={(event) => renameNote(activeNote.id, event.target.value)}
                         />
                         <span className="note-editor__meta">
                           编辑于 {formatRelativeTime(activeNote.updatedAt)}

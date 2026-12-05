@@ -3,6 +3,7 @@ import type {
   ExternalFileFlushInput,
   ExternalFileOpenRequest,
   ExternalFileSaveResult,
+  NoteSummary,
   OpenResult,
   PastedImageTarget,
   SavePastedImageResult,
@@ -46,6 +47,18 @@ export const desktop = {
   },
   openNotesFolder(): Promise<OpenResult> {
     return bridge().notes.openFolder()
+  },
+  createNote(title: string): Promise<NoteSummary> {
+    return bridge().notes.create(title)
+  },
+  loadNote(id: string): Promise<string> {
+    return bridge().notes.load(id)
+  },
+  saveNote(id: string, content: string): Promise<NoteSummary> {
+    return bridge().notes.save(id, content)
+  },
+  removeNote(id: string): Promise<void> {
+    return bridge().notes.remove(id)
   },
   openLink(url: string, browserId: string | null): Promise<OpenResult> {
     return bridge().open.link(url, browserId)

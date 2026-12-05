@@ -11,7 +11,14 @@ import {
 } from 'react'
 import { EMPTY_WORKSPACE } from '@shared/defaults'
 import { DEFAULT_TODO_PRIORITY, type TodoPriority } from '@shared/priorities'
-import type { QuickLink, QuickLinkGroup, QuickLinkInput, SaveState, WorkspaceData } from '@shared/types'
+import type {
+  NoteSummary,
+  QuickLink,
+  QuickLinkGroup,
+  QuickLinkInput,
+  SaveState,
+  WorkspaceData
+} from '@shared/types'
 import { createId } from '../lib/id'
 import { desktop } from '../services/desktop'
 
@@ -37,8 +44,9 @@ type WorkspaceAction =
   | { type: 'linkGroup/add'; group: QuickLinkGroup }
   | { type: 'linkGroup/rename'; id: string; name: string }
   | { type: 'linkGroup/remove'; id: string }
-  | { type: 'note/add'; id: string; now: string }
-  | { type: 'note/update'; id: string; patch: { title?: string; content?: string }; now: string }
+  | { type: 'note/created'; summary: NoteSummary }
+  | { type: 'note/rename'; id: string; title: string; now: string }
+  | { type: 'note/summary'; summary: NoteSummary }
   | { type: 'note/remove'; id: string }
 
 function reducer(state: WorkspaceData, action: WorkspaceAction): WorkspaceData {
@@ -148,26 +156,21 @@ function reducer(state: WorkspaceData, action: WorkspaceAction): WorkspaceData {
           link.groupId === action.id ? { ...link, groupId: null } : link
         )
       }
-    case 'note/add': {
-      const note = {
-        id: action.id,
-        title: '未命名笔记',
-        content: '',
-        createdAt: action.now,
-        updatedAt: action.now
-      }
-      return { ...state, notes: [note, ...state.notes] }
-    }
-    case 'note/update':
+    case 'note/created':
+      return { ...state, notes: [action.summary, ...state.notes] }
+    case 'note/rename':
       return {
         ...state,
         notes: state.notes.map((note) =>
-          note.id === action.id
-            ? {
-                ...note,
-                ...action.patch,
-                updatedAt: action.now
-              }
+          note.id === action.id ? { ...note, title: action.title, updatedAt: action.now } : note
+        )
+      }
+    case 'note/summary':
+      return {
+        ...state,
+        notes: state.notes.map((note) =>
+          note.id === action.summary.id
+            ? { ...note, excerpt: action.summary.excerpt, updatedAt: action.summary.updatedAt }
             : note
         )
       }
@@ -202,9 +205,12 @@ interface WorkspaceContextValue {
   addLinkGroup: (name: string) => string | null
   renameLinkGroup: (id: string, name: string) => void
   removeLinkGroup: (id: string) => void
-  addNote: () => string
-  updateNote: (id: string, patch: { title?: string; content?: string }) => void
-  removeNote: (id: string) => void
+  /** 让主进程分配文件并返回新笔记的摘要。 */
+  addNote: () => Promise<string | null>
+  renameNote: (id: string, title: string) => void
+  /** note_save 返回的新摘要合并回列表。 */
+  updateNoteSummary: (summary: NoteSummary) => void
+  removeNote: (id: string) => Promise<void>
   saveNow: () => Promise<void>
 }
 
@@ -220,6 +226,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }): React.
   const latestData = useRef(data)
   const saveTimer = useRef<number | null>(null)
   const saveSequence = useRef(0)
+  // 正文摘要更新已经由主进程侧写好，不需要再触发一次整表保存。
+  const skipNextAutosave = useRef(false)
 
   // Keep the ref current during render so the synchronous close flush always
   // sees the newest state, even if an effect has not had a chance to run.
@@ -263,6 +271,11 @@ export function WorkspaceProvider({ children }: { children: ReactNode }): React.
 
   useEffect(() => {
     if (!ready) return
+    // 只更新了摘要：正文已经落盘，这里不必再把整个工作区传一次。
+    if (skipNextAutosave.current) {
+      skipNextAutosave.current = false
+      return
+    }
     setSaveState('saving')
     if (saveTimer.current) window.clearTimeout(saveTimer.current)
     const snapshot = data
@@ -397,18 +410,33 @@ export function WorkspaceProvider({ children }: { children: ReactNode }): React.
     dispatch({ type: 'linkGroup/remove', id })
   }, [])
 
-  const addNote = useCallback((): string => {
-    const id = createId('note')
-    dispatch({ type: 'note/add', id, now: new Date().toISOString() })
-    return id
+  const addNote = useCallback(async (): Promise<string | null> => {
+    try {
+      const summary = await desktop.createNote('无标题笔记')
+      dispatch({ type: 'note/created', summary })
+      return summary.id
+    } catch (error) {
+      console.error('Unable to create note:', error)
+      return null
+    }
   }, [])
 
-  const updateNote = useCallback((id: string, patch: { title?: string; content?: string }): void => {
-    dispatch({ type: 'note/update', id, patch, now: new Date().toISOString() })
+  const renameNote = useCallback((id: string, title: string): void => {
+    dispatch({ type: 'note/rename', id, title, now: new Date().toISOString() })
   }, [])
 
-  const removeNote = useCallback((id: string): void => {
-    dispatch({ type: 'note/remove', id })
+  const updateNoteSummary = useCallback((summary: NoteSummary): void => {
+    skipNextAutosave.current = true
+    dispatch({ type: 'note/summary', summary })
+  }, [])
+
+  const removeNote = useCallback(async (id: string): Promise<void> => {
+    try {
+      await desktop.removeNote(id)
+      dispatch({ type: 'note/remove', id })
+    } catch (error) {
+      console.error('Unable to remove note:', error)
+    }
   }, [])
 
   const value = useMemo<WorkspaceContextValue>(
@@ -432,7 +460,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }): React.
       renameLinkGroup,
       removeLinkGroup,
       addNote,
-      updateNote,
+      renameNote,
+      updateNoteSummary,
       removeNote,
       saveNow
     }),
@@ -456,7 +485,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }): React.
       renameLinkGroup,
       removeLinkGroup,
       addNote,
-      updateNote,
+      renameNote,
+      updateNoteSummary,
       removeNote,
       saveNow
     ]

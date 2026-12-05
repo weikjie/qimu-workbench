@@ -77,6 +77,32 @@ fn open_external(url: String) -> OpenResult {
     browsers::open_external(&url)
 }
 
+/// 按需读取一篇笔记的正文。列表里只有摘要，正文从不常驻前端。
+#[tauri::command]
+async fn note_load(store: State<'_, Store>, note_id: String) -> Result<String, String> {
+    store.note_load(&note_id).await
+}
+
+/// 只写这一篇正文，返回更新后的摘要给前端合并。
+#[tauri::command]
+async fn note_save(
+    store: State<'_, Store>,
+    note_id: String,
+    content: String,
+) -> Result<NoteSummary, String> {
+    store.note_save(&note_id, &content).await
+}
+
+#[tauri::command]
+async fn note_create(store: State<'_, Store>, title: String) -> Result<NoteSummary, String> {
+    store.note_create(&title).await
+}
+
+#[tauri::command]
+async fn note_remove(store: State<'_, Store>, note_id: String) -> Result<(), String> {
+    store.note_remove(&note_id).await
+}
+
 #[tauri::command]
 fn notes_open_folder(store: State<'_, Store>) -> OpenResult {
     let path = store.paths.notes_dir.display().to_string();
@@ -387,6 +413,10 @@ pub fn run() {
             open_link,
             open_external,
             notes_open_folder,
+            note_load,
+            note_save,
+            note_create,
+            note_remove,
             files_take_open_requests,
             files_save,
             files_close,

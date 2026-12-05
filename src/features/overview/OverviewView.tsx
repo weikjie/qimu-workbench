@@ -20,7 +20,6 @@ import { PriorityBadge } from '../../components/ui/PriorityBadge'
 import { RoundCheckbox } from '../../components/ui/RoundCheckbox'
 import { useToast } from '../../components/ui/Toast'
 import { formatLongDate, formatRelativeTime, getGreeting } from '../../lib/format'
-import { getExcerpt } from '../../lib/markdown'
 import { sortTodosByPriority } from '../../lib/todo-priority'
 import { getHostname, getLinkInitial, getLinkTone } from '../../lib/url'
 import { desktop } from '../../services/desktop'
@@ -320,7 +319,7 @@ export function OverviewView({ onNavigate }: OverviewViewProps): React.JSX.Eleme
                   <ArrowUpRight size={14} className="note-preview-card__arrow" />
                 </div>
                 <h3>{note.title || '无标题笔记'}</h3>
-                <p>{getExcerpt(note.content, 96) || '一篇还没有内容的空白笔记。'}</p>
+                <p>{note.excerpt || '一篇还没有内容的空白笔记。'}</p>
               </button>
             ))}
           </div>

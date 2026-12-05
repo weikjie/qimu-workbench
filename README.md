@@ -135,6 +135,35 @@ D3D11 设备在启动 1.2 s 后由后台线程建好，所以第一次按 F1 也
 - 钉住（贴图窗口浮于最上层）✅
 - 托盘菜单、全局快捷键、单实例 ✅
 
+## 数据层：列表只存摘要（0.3.1）
+
+0.3.0 里笔记的**全部正文**同时存在于渲染进程的 React state 和 IPC 载荷里：
+列表为了显示一句预览，要把整库文字读进内存；每次自动保存又把整库重新序列化一遍。
+笔记一多，这两件事都会持续吃内存和 GC。
+
+0.3.1 把它拆开了：
+
+- `workspace.json` 只存 **元数据 + 预生成的纯文本摘要**，正文永远是独立的 `.md` 文件；
+- 前端只拿 `NoteSummary[]`，**正文按需通过 `note_load` 读取**，同一时刻只有当前打开的那一篇在内存里；
+- 保存分成两条通道：`workspace_save` 只写元数据（几百 KB），`note_save` 只写真正改动的那一篇；
+- 启动**只读 `workspace.json`**，不再把每篇正文读一遍；
+- 摘要由主进程生成（规则与原来的前端 `getExcerpt` 一致），升级时自动重建。
+
+### 实测（500 篇笔记 / 8.74 MB 正文，同一台机器）
+
+| 指标 | 0.3.0 | 0.3.1 |
+|---|---|---|
+| 渲染进程 JS 堆 | 19.97 MB | **3.27 MB** |
+| 总 WorkingSet | 428.9 MB | **367.8 MB** |
+| 私有内存 | 354.5 MB | **298.6 MB** |
+| Rust 主进程 | 52 MB | 44.1 MB |
+
+只有 2 篇笔记时总占用是 361 MB，和 500 篇时的 367.8 MB 基本持平，
+说明**内存不再随笔记库大小增长**（改造前从 2 篇到 500 篇要多占约 41 MB）。
+
+> 这省下来的是「数据随规模增长」的那部分，不是 WebView2 的 ~350 MB 基线。
+> 低配机上真正的大头仍然是浏览器内核本身。
+
 ## 性能对比（同一台机器、同一方法实测）
 
 | 指标 | Electron 45 | Tauri 2.13 |
@@ -154,9 +183,10 @@ D3D11 设备在启动 1.2 s 后由后台线程建好，所以第一次按 F1 也
 
 ## 已知差异与后续
 
-1. **内存没有下降**：如需要压内存，得从数据层做（笔记列表只存摘要、正文按需加载 —— Electron 版也是这个问题）。
-2. **多显示器截图退化为单屏**：只抓光标所在屏。前端仍按多屏协议工作（`session.displays` 长度为 1），扩展时在 `start_inner` 里补多屏浮层即可。
-3. **Windows 上是原生标题栏**：`titleBarStyle: "Overlay"` 只在 macOS 生效。业务 CSS 的 `-webkit-app-region: drag` 在 wry 下可用（已开 `IsNonClientRegionSupportEnabled`）。
-4. **`flush` 没有同步 IPC**：Tauri 无同步调用，关窗前只能 fire-and-forget。正常流程靠 380 ms 防抖自动保存 + Rust 侧关窗时 `flush_sync()` 兜底，极端情况下最后 380 ms 的编辑可能丢。
-5. **前端两处 `window.close()` 在 WebView2 下是 no-op**（fatal 分支），已由 Rust 在 context 缺失时主动收窗口兜底。
-6. **未做的前端优化**：笔记侧栏虚拟列表、拆分 WorkspaceProvider context。这两项在 Electron 版同样存在，属于独立的优化项，与框架无关。
+1. **内存基线没变**：数据层已经不再随笔记量增长（见上一节），但 WebView2 本身的 ~350 MB 基线还在，这一层换不掉。
+2. **笔记搜索只匹配标题 + 摘要**：正文不在内存里，全文搜索需要额外的主进程命令（可以基于已有的 `note_load` 做流式扫描），尚未实现。
+3. **多显示器截图退化为单屏**：只抓光标所在屏。前端仍按多屏协议工作（`session.displays` 长度为 1），扩展时在 `start_inner` 里补多屏浮层即可。
+4. **Windows 上是原生标题栏**：`titleBarStyle: "Overlay"` 只在 macOS 生效。业务 CSS 的 `-webkit-app-region: drag` 在 wry 下可用（已开 `IsNonClientRegionSupportEnabled`）。
+5. **`flush` 没有同步 IPC**：Tauri 无同步调用，关窗前只能 fire-and-forget。正常流程靠 380 ms 防抖自动保存 + Rust 侧关窗时 `flush_sync()` 兜底，极端情况下最后 380 ms 的编辑可能丢。
+6. **前端两处 `window.close()` 在 WebView2 下是 no-op**（fatal 分支），已由 Rust 在 context 缺失时主动收窗口兜底。
+7. **未做的前端优化**：笔记侧栏虚拟列表、拆分 WorkspaceProvider context。这两项在 Electron 版同样存在，属于独立的优化项，与框架无关。
