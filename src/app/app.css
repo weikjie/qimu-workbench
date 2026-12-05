@@ -284,7 +284,8 @@
   justify-content: space-between;
   flex: 0 0 var(--topbar-height);
   height: var(--topbar-height);
-  padding: 0 154px 0 32px;
+  /* 右侧原本给 Electron 原生窗口按钮留了 154px，现在用系统标题栏，左右对称即可 */
+  padding: 0 32px;
   border-bottom: 1px solid var(--color-border-subtle);
   background: var(--color-titlebar);
   user-select: none;

@@ -212,9 +212,10 @@ fn start_inner(app: &AppHandle) -> OpenResult {
         Err(error) => return OpenResult::fail(format!("无法打开截图窗口：{error}")),
     };
 
-    // 再对齐一次，消掉 DPI 取整带来的 1px 偏差。
+    // 先按逻辑坐标粗放，再用客户区真实原点精确对齐（消掉不可见边框与 DPI 取整）。
     let _ = overlay.set_position(tauri::LogicalPosition::new(info.bounds.x, info.bounds.y));
     let _ = overlay.set_size(tauri::LogicalSize::new(info.width, info.height));
+    align_client_to(&overlay, target.x, target.y);
 
     let overlay_label = overlay.label().to_string();
     let state_handle = app.clone();
@@ -639,7 +640,13 @@ fn open_pin(
         );
     }
 
-    let _ = scale;
+    // 贴图也是无边框窗口，同样需要按客户区对齐到选区位置。
+    align_client_to(
+        &window,
+        (x * scale).round() as i32,
+        (y * scale).round() as i32,
+    );
+
     let handle = app.clone();
     let pin_key = pin_id.clone();
     window.on_window_event(move |event| {
@@ -882,6 +889,40 @@ fn monitor_target_at((x, y): (i32, i32)) -> Result<MonitorTarget, String> {
 #[cfg(not(windows))]
 fn monitor_target_at(_point: (i32, i32)) -> Result<MonitorTarget, String> {
     Err("当前平台暂不支持截图。".to_string())
+}
+
+/// 无边框窗口在 Windows 上仍带不可见的 resize 边框（实测左侧 8px、底部 8px），
+/// 直接按外框坐标定位会让冻结帧整体偏移几像素。这里读客户区真实屏幕原点，
+/// 把窗口挪到「客户区左上角正好落在目标点」。
+fn align_client_to(window: &tauri::WebviewWindow, target_x: i32, target_y: i32) {
+    #[cfg(windows)]
+    {
+        use windows::Win32::Foundation::POINT;
+        use windows::Win32::Graphics::Gdi::ClientToScreen;
+
+        let Ok(hwnd) = window.hwnd() else {
+            return;
+        };
+        let mut point = POINT::default();
+        if !unsafe { ClientToScreen(hwnd, &mut point) }.as_bool() {
+            return;
+        }
+        let dx = target_x - point.x;
+        let dy = target_y - point.y;
+        if dx == 0 && dy == 0 {
+            return;
+        }
+        if let Ok(position) = window.outer_position() {
+            let _ = window.set_position(tauri::PhysicalPosition::new(
+                position.x + dx,
+                position.y + dy,
+            ));
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (window, target_x, target_y);
+    }
 }
 
 /// Tauri 要求窗口在事件循环线程上创建，这里把创建调度过去并等结果。
