@@ -1,11 +1,9 @@
 import type {
   BrowserInfo,
-  ExternalFileFlushInput,
-  ExternalFileOpenRequest,
-  ExternalFileSaveResult,
-  NoteSummary,
+  DocumentInfo,
   OpenResult,
-  PastedImageTarget,
+  OpenedDocument,
+  PdfExportResult,
   SavePastedImageResult,
   WorkspaceData
 } from '@shared/types'
@@ -22,8 +20,8 @@ import type {
 } from '@shared/screenshot'
 
 /**
- * The only place in the renderer that talks to Electron. Feature modules use
- * these small functions instead of reaching into window.workbench directly.
+ * The only place in the renderer that talks to the desktop shell. Feature
+ * modules use these small functions instead of reaching into window.workbench.
  */
 function bridge(): NonNullable<Window['workbench']> {
   if (!window.workbench) {
@@ -33,6 +31,7 @@ function bridge(): NonNullable<Window['workbench']> {
 }
 
 export const desktop = {
+  // ------------------------------------------------------------ 工作区
   loadWorkspace(): Promise<WorkspaceData> {
     return bridge().storage.load()
   },
@@ -45,51 +44,62 @@ export const desktop = {
   listBrowsers(): Promise<BrowserInfo[]> {
     return bridge().browsers.list()
   },
-  openNotesFolder(): Promise<OpenResult> {
-    return bridge().notes.openFolder()
-  },
-  createNote(title: string): Promise<NoteSummary> {
-    return bridge().notes.create(title)
-  },
-  loadNote(id: string): Promise<string> {
-    return bridge().notes.load(id)
-  },
-  saveNote(id: string, content: string): Promise<NoteSummary> {
-    return bridge().notes.save(id, content)
-  },
-  removeNote(id: string): Promise<void> {
-    return bridge().notes.remove(id)
-  },
   openLink(url: string, browserId: string | null): Promise<OpenResult> {
     return bridge().open.link(url, browserId)
   },
   openExternal(url: string): Promise<OpenResult> {
     return bridge().open.external(url)
   },
-  savePastedImage(
-    target: PastedImageTarget,
-    id: string,
-    data: ArrayBuffer
-  ): Promise<SavePastedImageResult> {
-    return bridge().images.save({ target, id, data })
-  },
   copyText(text: string): Promise<OpenResult> {
     return bridge().clipboard.writeText(text)
   },
-  takeOpenFileRequests(): Promise<ExternalFileOpenRequest[]> {
-    return bridge().files.takeOpenRequests()
+
+  // ------------------------------------------------------------ 文档（文件）
+  listDocuments(): Promise<DocumentInfo[]> {
+    return bridge().documents.list()
   },
-  saveOpenFile(id: string, content: string): Promise<ExternalFileSaveResult> {
-    return bridge().files.save(id, content)
+  openDocument(path: string): Promise<OpenedDocument> {
+    return bridge().documents.open(path)
   },
-  closeOpenFile(id: string): void {
-    bridge().files.close(id)
+  saveDocument(path: string, content: string): Promise<DocumentInfo> {
+    return bridge().documents.save(path, content)
   },
-  flushOpenFiles(inputs: ExternalFileFlushInput[]): void {
-    bridge().files.flush(inputs)
+  createDocument(name: string): Promise<DocumentInfo> {
+    return bridge().documents.create(name)
   },
-  onOpenFilesAvailable(callback: () => void): () => void {
-    return bridge().files.onOpenAvailable(callback)
+  renameDocument(path: string, name: string): Promise<DocumentInfo> {
+    return bridge().documents.rename(path, name)
+  },
+  deleteDocument(path: string): Promise<void> {
+    return bridge().documents.remove(path)
+  },
+  revealDocument(path: string): Promise<OpenResult> {
+    return bridge().documents.reveal(path)
+  },
+  openLibrary(): Promise<OpenResult> {
+    return bridge().documents.openLibrary()
+  },
+  takePendingDocuments(): Promise<string[]> {
+    return bridge().documents.takePending()
+  },
+  onDocumentsAvailable(callback: () => void): () => void {
+    return bridge().documents.onAvailable(callback)
+  },
+
+  // ------------------------------------------------------------ 图片
+  saveImage(path: string, data: ArrayBuffer): Promise<SavePastedImageResult> {
+    return bridge().images.save(path, data)
+  },
+
+  // ------------------------------------------------------------ 导出
+  exportPdf(title: string, html: string): Promise<PdfExportResult> {
+    return bridge().pdf.export(title, html)
+  },
+  pdfPayload(session: string): Promise<string | null> {
+    return bridge().pdf.payload(session)
+  },
+  pdfReady(session: string): Promise<void> {
+    return bridge().pdf.ready(session)
   }
 }
 

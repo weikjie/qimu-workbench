@@ -1,6 +1,6 @@
 [package]
 name = "qimu-workbench"
-version = "0.3.1"
+version = "0.4.0"
 description = "栖木工作台 — 安静、本地优先的桌面效率空间"
 authors = ["Workbench"]
 license = "Apache-2.0"
@@ -34,6 +34,9 @@ base64 = "0.22"
 regex = "1"
 image = { version = "0.25", default-features = false, features = ["png"] }
 arboard = "3"
+
+[target.'cfg(windows)'.dependencies.webview2-com]
+version = "0.39"
 
 [target.'cfg(windows)'.dependencies.windows]
 version = "0.62"

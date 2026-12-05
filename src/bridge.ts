@@ -3,12 +3,10 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import type { WorkbenchApi } from './shared/api'
 import type {
   BrowserInfo,
-  ExternalFileFlushInput,
-  ExternalFileOpenRequest,
-  ExternalFileSaveResult,
-  NoteSummary,
+  DocumentInfo,
   OpenResult,
-  SavePastedImageInput,
+  OpenedDocument,
+  PdfExportResult,
   SavePastedImageResult,
   WorkspaceData
 } from './shared/types'
@@ -158,13 +156,19 @@ export const workbench: WorkbenchApi = {
   browsers: {
     list: (): Promise<BrowserInfo[]> => invoke('browsers_list')
   },
-  notes: {
-    openFolder: (): Promise<OpenResult> => invoke('notes_open_folder'),
-    create: (title: string): Promise<NoteSummary> => invoke('note_create', { title }),
-    load: (id: string): Promise<string> => invoke('note_load', { noteId: id }),
-    save: (id: string, content: string): Promise<NoteSummary> =>
-      invoke('note_save', { noteId: id, content }),
-    remove: (id: string): Promise<void> => invoke('note_remove', { noteId: id })
+  documents: {
+    list: (): Promise<DocumentInfo[]> => invoke('documents_list'),
+    open: (path: string): Promise<OpenedDocument> => invoke('document_open', { path }),
+    save: (path: string, content: string): Promise<DocumentInfo> =>
+      invoke('document_save', { path, content }),
+    create: (name: string): Promise<DocumentInfo> => invoke('document_create', { name }),
+    rename: (path: string, name: string): Promise<DocumentInfo> =>
+      invoke('document_rename', { path, name }),
+    remove: (path: string): Promise<void> => invoke('document_delete', { path }),
+    reveal: (path: string): Promise<OpenResult> => invoke('document_reveal', { path }),
+    openLibrary: (): Promise<OpenResult> => invoke('library_open_folder'),
+    takePending: (): Promise<string[]> => invoke('documents_take_pending'),
+    onAvailable: (callback: () => void): (() => void) => subscribeToOpenFiles(callback)
   },
   open: {
     link: (url: string, browserId: string | null): Promise<OpenResult> =>
@@ -172,28 +176,17 @@ export const workbench: WorkbenchApi = {
     external: (url: string): Promise<OpenResult> => invoke('open_external', { url })
   },
   images: {
-    save: (input: SavePastedImageInput): Promise<SavePastedImageResult> =>
-      invoke('images_save', {
-        target: input.target,
-        id: input.id,
-        data: encodeBase64(input.data)
-      })
+    save: (path: string, data: ArrayBuffer): Promise<SavePastedImageResult> =>
+      invoke('images_save', { path, data: encodeBase64(data) })
+  },
+  pdf: {
+    export: (title: string, html: string): Promise<PdfExportResult> =>
+      invoke('document_export_pdf', { title, html }),
+    payload: (session: string): Promise<string | null> => invoke('pdf_payload', { session }),
+    ready: (session: string): Promise<void> => invoke('pdf_ready', { session })
   },
   clipboard: {
     writeText: (text: string): Promise<OpenResult> => invoke('clipboard_copy_text', { text })
-  },
-  files: {
-    takeOpenRequests: (): Promise<ExternalFileOpenRequest[]> =>
-      invoke('files_take_open_requests'),
-    save: (id: string, content: string): Promise<ExternalFileSaveResult> =>
-      invoke('files_save', { id, content }),
-    close: (id: string): void => {
-      send('files_close', { id })
-    },
-    flush: (inputs: ExternalFileFlushInput[]): void => {
-      send('files_flush', { inputs })
-    },
-    onOpenAvailable: (callback: () => void): (() => void) => subscribeToOpenFiles(callback)
   },
   screenshot: {
     start: (): Promise<OpenResult> => invoke('screenshot_start'),

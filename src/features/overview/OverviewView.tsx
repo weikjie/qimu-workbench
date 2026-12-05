@@ -12,6 +12,7 @@ import {
   Sparkles
 } from 'lucide-react'
 import type { QuickLink, SectionId, Todo } from '@shared/types'
+import { useDocuments } from '../../app/DocumentsProvider'
 import { useWorkspace } from '../../app/WorkspaceProvider'
 import { Button } from '../../components/ui/Button'
 import { EmptyState } from '../../components/ui/EmptyState'
@@ -31,6 +32,7 @@ interface OverviewViewProps {
 
 export function OverviewView({ onNavigate }: OverviewViewProps): React.JSX.Element {
   const { data, toggleTodo } = useWorkspace()
+  const { documents } = useDocuments()
   const { notify } = useToast()
 
   const pendingTodos = data.todos.filter((todo) => !todo.done)
@@ -44,12 +46,15 @@ export function OverviewView({ onNavigate }: OverviewViewProps): React.JSX.Eleme
     return sortTodosByPriority(data.todos.filter((todo) => todo.done)).slice(0, 3)
   }, [data.todos])
 
-  const sortedNotes = useMemo(
-    () => [...data.notes].sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt)),
-    [data.notes]
+  // 笔记就是文件：这里展示最近修改的 Markdown 文档。
+  const recentDocuments = useMemo(
+    () => [...documents].sort((a, b) => Date.parse(b.modifiedAt) - Date.parse(a.modifiedAt)),
+    [documents]
   )
-  const recentNotes = sortedNotes.slice(0, 3)
-  const latestNote = sortedNotes[0]
+  const recentFiles = recentDocuments.slice(0, 3)
+  const latestFile = recentDocuments[0]
+  const documentName = (path: string): string =>
+    path.split(/[\/]/).pop()?.replace(/.(?:md|markdown)$/i, '') || '无标题文档'
 
   async function openLink(link: QuickLink): Promise<void> {
     const result = await desktop.openLink(link.url, link.browserId)
@@ -145,11 +150,11 @@ export function OverviewView({ onNavigate }: OverviewViewProps): React.JSX.Eleme
             <ArrowUpRight size={14} className="stat-card__arrow" />
           </div>
           <div className="stat-card__value">
-            {data.notes.length}
-            <small>篇</small>
+            {documents.length}
+            <small>个</small>
           </div>
           <p className="stat-card__detail">
-            {latestNote ? `最近编辑「${latestNote.title || '无标题笔记'}」` : '记录第一个想法'}
+            {latestFile ? `最近编辑「${documentName(latestFile.name)}」` : '记录第一个想法'}
           </p>
         </button>
 
@@ -295,18 +300,18 @@ export function OverviewView({ onNavigate }: OverviewViewProps): React.JSX.Eleme
 
       <section className="recent-notes">
         <header className="recent-notes__head">
-          <div className="card-title">最近笔记</div>
+          <div className="card-title">最近文件</div>
           <button type="button" className="text-button" onClick={() => onNavigate('notes')}>
-            打开笔记
+            打开文件
             <ArrowRight size={13} />
           </button>
         </header>
 
-        {recentNotes.length > 0 ? (
+        {recentFiles.length > 0 ? (
           <div className="note-card-grid">
-            {recentNotes.map((note) => (
+            {recentFiles.map((document) => (
               <button
-                key={note.id}
+                key={document.path}
                 type="button"
                 className="note-preview-card"
                 onClick={() => onNavigate('notes')}
@@ -315,11 +320,11 @@ export function OverviewView({ onNavigate }: OverviewViewProps): React.JSX.Eleme
                   <span className="note-preview-card__icon">
                     <FileText size={16} strokeWidth={1.7} />
                   </span>
-                  <span>{formatRelativeTime(note.updatedAt)}</span>
+                  <span>{formatRelativeTime(document.modifiedAt)}</span>
                   <ArrowUpRight size={14} className="note-preview-card__arrow" />
                 </div>
-                <h3>{note.title || '无标题笔记'}</h3>
-                <p>{note.excerpt || '一篇还没有内容的空白笔记。'}</p>
+                <h3>{documentName(document.name)}</h3>
+                <p>{document.dir}</p>
               </button>
             ))}
           </div>
@@ -328,11 +333,11 @@ export function OverviewView({ onNavigate }: OverviewViewProps): React.JSX.Eleme
             <EmptyState
               compact
               icon={<PenLine size={21} strokeWidth={1.7} />}
-              title="还没有写下任何文字"
-              description="Markdown 笔记支持标题、列表、代码块与表格。"
+              title="还没有任何 Markdown 文件"
+              description="每个文档都是磁盘上一个真实的 .md 文件，支持标题、列表、代码块与表格。"
               action={
                 <Button size="sm" variant="soft" icon={<Plus size={14} />} onClick={() => onNavigate('notes')}>
-                  新建笔记
+                  新建文件
                 </Button>
               }
             />

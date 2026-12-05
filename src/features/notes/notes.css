@@ -916,3 +916,117 @@
   list-style: none;
 }
 
+
+/* ---------------------------------------------------------------- 侧栏切换 */
+
+.note-rail__tabs {
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-muted);
+}
+
+.note-rail__tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 9px;
+  border-radius: var(--radius-xs);
+  color: var(--color-muted);
+  font-size: 12px;
+  font-weight: 550;
+  transition:
+    background var(--transition-fast),
+    color var(--transition-fast);
+}
+
+.note-rail__tab:hover {
+  color: var(--color-ink-soft);
+}
+
+.note-rail__tab.is-active {
+  background: var(--color-surface);
+  color: var(--color-ink);
+  box-shadow: 0 1px 2px rgb(15 24 18 / 8%);
+}
+
+.note-rail__add {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  margin-top: 6px;
+  padding: 9px 10px;
+  border: 1px dashed var(--color-border-strong);
+  border-radius: var(--radius-sm);
+  color: var(--color-muted);
+  font-size: 12px;
+  transition:
+    border-color var(--transition-fast),
+    color var(--transition-fast),
+    background var(--transition-fast);
+}
+
+.note-rail__add:hover {
+  border-color: var(--color-accent);
+  background: var(--color-accent-faint);
+  color: var(--color-accent-ink);
+}
+
+/* ---------------------------------------------------------------- 大纲 */
+
+.note-outline {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 4px 4px 8px;
+}
+
+.note-outline__item {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  width: 100%;
+  padding: 6px 10px;
+  border-radius: var(--radius-xs);
+  color: var(--color-ink-soft);
+  font-size: 12.5px;
+  line-height: 1.35;
+  text-align: left;
+  transition:
+    background var(--transition-fast),
+    color var(--transition-fast);
+}
+
+.note-outline__item span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.note-outline__item:hover {
+  background: var(--color-surface-hover);
+  color: var(--color-ink);
+}
+
+.note-outline__bullet {
+  flex: 0 0 auto;
+  opacity: 0.32;
+}
+
+.note-outline__empty {
+  padding: 18px 14px;
+  color: var(--color-faint);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.note-editor__placeholder {
+  display: grid;
+  place-items: center;
+  height: 100%;
+  color: var(--color-faint);
+  font-size: 13px;
+}

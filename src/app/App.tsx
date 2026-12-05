@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import type { SectionId } from '@shared/types'
 import { Sidebar } from './Sidebar'
 import { TopBar } from './TopBar'
-import { useOpenFiles } from './OpenFilesProvider'
+import { useDocuments } from './DocumentsProvider'
 import { useWorkspace } from './WorkspaceProvider'
 import { OverviewView } from '../features/overview/OverviewView'
 import { TodosView } from '../features/todos/TodosView'
@@ -27,7 +27,7 @@ function AppLoading(): React.JSX.Element {
 export function App(): React.JSX.Element {
   const [active, setActive] = useState<SectionId>('overview')
   const { ready, saveState, loadError } = useWorkspace()
-  const { activeFile, focusTick } = useOpenFiles()
+  const { activePath, saveState: documentSaveState, focusTick } = useDocuments()
   const { notify } = useToast()
 
   useEffect(() => {
@@ -76,7 +76,7 @@ export function App(): React.JSX.Element {
       <div className="app-main">
         <TopBar
           section={active}
-          saveState={active === 'notes' && activeFile ? activeFile.saveState : saveState}
+          saveState={active === 'notes' && activePath ? documentSaveState : saveState}
         />
         <main
           className={

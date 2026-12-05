@@ -1,6 +1,6 @@
 export const EXTERNAL_ASSET_SCHEME = 'qimu-file'
-export const NOTE_ASSET_HOST = 'note'
-export const EXTERNAL_ASSET_HOST = 'doc'
+export const DOCUMENT_ASSET_HOST = 'doc'
+export const LIBRARY_ASSET_HOST = 'library'
 
 /**
  * Tauri 在 Windows 上把自定义协议暴露成 `http://<scheme>.localhost`，
@@ -28,12 +28,17 @@ function createAssetUrl(host: string, id: string, source: string): string | null
   return `${EXTERNAL_ASSET_BASE}/${host}/${encodeURIComponent(id)}?path=${encodeURIComponent(path)}`
 }
 
-export function createExternalAssetUrl(documentId: string, source: string): string | null {
-  return createAssetUrl(EXTERNAL_ASSET_HOST, documentId, source)
+/**
+ * 指向某个 md 文件旁边的图片。文档用绝对路径标识，图片走相对路径解析。
+ * 例：http://qimu-file.localhost/doc/<encodeURIComponent(绝对路径)>?path=名字.assets/a.png
+ */
+export function createDocumentAssetUrl(documentPath: string, source: string): string | null {
+  return createAssetUrl(DOCUMENT_ASSET_HOST, documentPath, source)
 }
 
-export function createNoteAssetUrl(noteId: string, source: string): string | null {
-  return createAssetUrl(NOTE_ASSET_HOST, noteId, source)
+/** 打开笔记库目录本身（没有相对路径）。 */
+export function createLibraryAssetUrl(source: string): string | null {
+  return createAssetUrl(LIBRARY_ASSET_HOST, '', source)
 }
 
 /**

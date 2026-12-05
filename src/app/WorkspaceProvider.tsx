@@ -12,7 +12,6 @@ import {
 import { EMPTY_WORKSPACE } from '@shared/defaults'
 import { DEFAULT_TODO_PRIORITY, type TodoPriority } from '@shared/priorities'
 import type {
-  NoteSummary,
   QuickLink,
   QuickLinkGroup,
   QuickLinkInput,
@@ -44,10 +43,6 @@ type WorkspaceAction =
   | { type: 'linkGroup/add'; group: QuickLinkGroup }
   | { type: 'linkGroup/rename'; id: string; name: string }
   | { type: 'linkGroup/remove'; id: string }
-  | { type: 'note/created'; summary: NoteSummary }
-  | { type: 'note/rename'; id: string; title: string; now: string }
-  | { type: 'note/summary'; summary: NoteSummary }
-  | { type: 'note/remove'; id: string }
 
 function reducer(state: WorkspaceData, action: WorkspaceAction): WorkspaceData {
   switch (action.type) {
@@ -156,26 +151,6 @@ function reducer(state: WorkspaceData, action: WorkspaceAction): WorkspaceData {
           link.groupId === action.id ? { ...link, groupId: null } : link
         )
       }
-    case 'note/created':
-      return { ...state, notes: [action.summary, ...state.notes] }
-    case 'note/rename':
-      return {
-        ...state,
-        notes: state.notes.map((note) =>
-          note.id === action.id ? { ...note, title: action.title, updatedAt: action.now } : note
-        )
-      }
-    case 'note/summary':
-      return {
-        ...state,
-        notes: state.notes.map((note) =>
-          note.id === action.summary.id
-            ? { ...note, excerpt: action.summary.excerpt, updatedAt: action.summary.updatedAt }
-            : note
-        )
-      }
-    case 'note/remove':
-      return { ...state, notes: state.notes.filter((note) => note.id !== action.id) }
     default:
       return state
   }
@@ -205,12 +180,6 @@ interface WorkspaceContextValue {
   addLinkGroup: (name: string) => string | null
   renameLinkGroup: (id: string, name: string) => void
   removeLinkGroup: (id: string) => void
-  /** 让主进程分配文件并返回新笔记的摘要。 */
-  addNote: () => Promise<string | null>
-  renameNote: (id: string, title: string) => void
-  /** note_save 返回的新摘要合并回列表。 */
-  updateNoteSummary: (summary: NoteSummary) => void
-  removeNote: (id: string) => Promise<void>
   saveNow: () => Promise<void>
 }
 
@@ -410,35 +379,6 @@ export function WorkspaceProvider({ children }: { children: ReactNode }): React.
     dispatch({ type: 'linkGroup/remove', id })
   }, [])
 
-  const addNote = useCallback(async (): Promise<string | null> => {
-    try {
-      const summary = await desktop.createNote('无标题笔记')
-      dispatch({ type: 'note/created', summary })
-      return summary.id
-    } catch (error) {
-      console.error('Unable to create note:', error)
-      return null
-    }
-  }, [])
-
-  const renameNote = useCallback((id: string, title: string): void => {
-    dispatch({ type: 'note/rename', id, title, now: new Date().toISOString() })
-  }, [])
-
-  const updateNoteSummary = useCallback((summary: NoteSummary): void => {
-    skipNextAutosave.current = true
-    dispatch({ type: 'note/summary', summary })
-  }, [])
-
-  const removeNote = useCallback(async (id: string): Promise<void> => {
-    try {
-      await desktop.removeNote(id)
-      dispatch({ type: 'note/remove', id })
-    } catch (error) {
-      console.error('Unable to remove note:', error)
-    }
-  }, [])
-
   const value = useMemo<WorkspaceContextValue>(
     () => ({
       data,
@@ -459,10 +399,6 @@ export function WorkspaceProvider({ children }: { children: ReactNode }): React.
       addLinkGroup,
       renameLinkGroup,
       removeLinkGroup,
-      addNote,
-      renameNote,
-      updateNoteSummary,
-      removeNote,
       saveNow
     }),
     [
@@ -484,10 +420,6 @@ export function WorkspaceProvider({ children }: { children: ReactNode }): React.
       addLinkGroup,
       renameLinkGroup,
       removeLinkGroup,
-      addNote,
-      renameNote,
-      updateNoteSummary,
-      removeNote,
       saveNow
     ]
   )

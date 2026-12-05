@@ -26,6 +26,8 @@ src-tauri/
   src/external.rs    外部打开的 Markdown 文件
   src/images.rs      粘贴图片落盘与安全读取
   src/browsers.rs    浏览器探测、链接打开
+  src/library.rs     笔记库：文件的增删改查、图片目录规则
+  src/pdf.rs         PDF 导出（WebView2 PrintToPdf）
   src/screenshot.rs  截图会话：浮层窗口、BMP 帧协议、复制/保存/贴图
   src/screenshot_capture.rs  WGC 抓屏（D3D11 设备复用 + 预热）
 ```
@@ -100,7 +102,8 @@ RUSTUP_DIST_SERVER = https://mirrors.tuna.tsinghua.edu.cn/rustup
 - 生产：`~/.qimu-workbench/`
 - 开发（debug 构建）：`~/.qimu-workbench-dev/`
 
-`workspace.json` 仍是 version 3 结构：待办/链接存元数据，每篇笔记是 `notes/*.md` 独立文件，图片在 `notes/img/<笔记名>/`。
+`workspace.json` 现在只存待办 / 快捷链接 / 链接分组（version 8）；笔记是 `notes/` 目录下的普通 `.md` 文件，图片在各自的 `{文件名}.assets/` 里。
+旧的 v3 数据会自动被读取，笔记照常出现在文件列表里。
 
 ## 截图管线（本次性能重点）
 
@@ -134,6 +137,24 @@ D3D11 设备在启动 1.2 s 后由后台线程建好，所以第一次按 F1 也
 - F1 截图 → 冻结帧浮层 → 框选 → 标注工具栏 → 复制到剪贴板（校验得到 560×440 图片）✅
 - 钉住（贴图窗口浮于最上层）✅
 - 托盘菜单、全局快捷键、单实例 ✅
+
+## 笔记 = 纯文件（0.4）
+
+0.4 起笔记不再是「应用内实体」，而是磁盘上的普通 `.md` 文件 —— 没有内置笔记与外部文件之分：
+
+- **侧栏**：`文件` / `大纲` 两个视图可切换，选择会持久化（`localStorage`）；
+  大纲从正文里解析 `#` 标题（跳过代码块），点一下跳到对应行。
+- **文件列表**：笔记库目录（`~/.qimu-workbench/notes/`）下的所有 `.md`，
+  以及本次会话从系统打开的任何 `.md`；按修改时间倒序。
+- **图片**：粘贴的图片存进 md 同级的 `{文件名}.assets/`，
+  正文里写成 `{文件名}.assets/img-xxxx.png`；改名时目录和正文引用一起改。
+- **兼容旧数据**：老笔记的 `img/<笔记名>/xxx.png` 仍然能解析，不需要手工迁移。
+- **导出 PDF**：WebView2 原生 `PrintToPdf`，A4、保留背景色、嵌入中文字体子集，
+  不需要装虚拟打印机。
+
+实现上，`src-tauri/src/library.rs` 负责文件的增删改查与图片目录规则，
+`src-tauri/src/pdf.rs` 负责「隐藏窗口渲染 → PrintToPdf → 落盘」，
+`print.html` 是套用同一套 Markdown 排版的打印页。
 
 ## 数据层：列表只存摘要（0.3.1）
 
@@ -184,7 +205,7 @@ D3D11 设备在启动 1.2 s 后由后台线程建好，所以第一次按 F1 也
 ## 已知差异与后续
 
 1. **内存基线没变**：数据层已经不再随笔记量增长（见上一节），但 WebView2 本身的 ~350 MB 基线还在，这一层换不掉。
-2. **笔记搜索只匹配标题 + 摘要**：正文不在内存里，全文搜索需要额外的主进程命令（可以基于已有的 `note_load` 做流式扫描），尚未实现。
+2. **文件列表没有搜索框**：改成文件模型后暂时只有列表，文件名过滤/全文搜索都还没做。
 3. **多显示器截图退化为单屏**：只抓光标所在屏。前端仍按多屏协议工作（`session.displays` 长度为 1），扩展时在 `start_inner` 里补多屏浮层即可。
 4. **Windows 上是原生标题栏**：`titleBarStyle: "Overlay"` 只在 macOS 生效。业务 CSS 的 `-webkit-app-region: drag` 在 wry 下可用（已开 `IsNonClientRegionSupportEnabled`）。
 5. **`flush` 没有同步 IPC**：Tauri 无同步调用，关窗前只能 fire-and-forget。正常流程靠 380 ms 防抖自动保存 + Rust 侧关窗时 `flush_sync()` 兜底，极端情况下最后 380 ms 的编辑可能丢。

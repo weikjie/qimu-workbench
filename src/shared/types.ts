@@ -37,16 +37,26 @@ export interface QuickLinkInput {
 }
 
 /**
- * 列表里的一条笔记：**不含正文**。
- * 正文通过 desktop.notes.load(id) 按需读取，避免整个笔记库常驻前端堆。
+ * 笔记库里的一个 Markdown 文件。
+ *
+ * 0.4 起笔记就是磁盘上的普通 `.md` 文件，没有「内置笔记」和「外部文件」之分，
+ * 所以这里只有文件本身的属性，正文由 `document_open` 按需读取。
  */
-export interface NoteSummary {
-  id: string
-  title: string
-  /** 主进程预生成的纯文本摘要，用于列表预览与搜索。 */
-  excerpt: string
-  createdAt: string
-  updatedAt: string
+export interface DocumentInfo {
+  /** 绝对路径，作为唯一标识。 */
+  path: string
+  /** 文件名，含 `.md` 后缀。 */
+  name: string
+  /** 所在目录。 */
+  dir: string
+  modifiedAt: string
+  bytes: number
+}
+
+/** `openDocument` 的返回：文件信息 + 正文。 */
+export interface OpenedDocument {
+  info: DocumentInfo
+  content: string
 }
 
 export interface WorkspaceData {
@@ -54,7 +64,6 @@ export interface WorkspaceData {
   todos: Todo[]
   links: QuickLink[]
   linkGroups: QuickLinkGroup[]
-  notes: NoteSummary[]
 }
 
 export interface BrowserInfo {
@@ -68,45 +77,18 @@ export interface OpenResult {
   message?: string
 }
 
-/** A Markdown document opened from Windows (or the command line). */
-export interface ExternalMarkdownDocument {
-  id: string
-  /** File name including the extension. */
-  name: string
-  /** Absolute path, shown in the editor for context. */
-  path: string
-  content: string
-  modifiedAt: string
-}
-
-export type ExternalFileOpenRequest =
-  | { ok: true; document: ExternalMarkdownDocument }
-  | { ok: false; message: string }
-
-export interface ExternalFileSaveResult extends OpenResult {
-  modifiedAt?: string
-}
-
-export interface ExternalFileFlushInput {
-  id: string
-  content: string
-}
-
-/** Where a pasted image belongs: a built-in note or a Markdown file opened
- * from the operating system. */
-export type PastedImageTarget = 'note' | 'file'
-
-export interface SavePastedImageInput {
-  target: PastedImageTarget
-  /** A note ID for `note`, or an open-document ID for `file`. */
-  id: string
-  data: ArrayBuffer
-}
-
+/** 粘贴图片的落盘结果。 */
 export interface SavePastedImageResult extends OpenResult {
-  /** Image path relative to the note or Markdown file, using `/` separators. */
+  /** 相对当前 md 文件的路径，形如 `名字.assets/img-xxxx.png`。 */
   relativePath?: string
   fileName?: string
+}
+
+export interface PdfExportResult extends OpenResult {
+  /** 成功时写出的 PDF 绝对路径。 */
+  path?: string
+  /** 用户取消了保存对话框。 */
+  canceled?: boolean
 }
 
 export type SaveState = 'loading' | 'saving' | 'saved' | 'error'

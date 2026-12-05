@@ -1,9 +1,10 @@
 //! 栖木工作台 · Tauri v2 主进程。
 
 mod browsers;
-mod external;
 mod images;
+mod library;
 mod model;
+mod pdf;
 mod screenshot;
 mod screenshot_capture;
 mod store;
@@ -16,14 +17,13 @@ use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 
-use external::ExternalFiles;
+use library::Library;
 use model::*;
 use screenshot::ScreenshotState;
 use store::Store;
 
 const EXTERNAL_ASSET_SCHEME: &str = "qimu-file";
-const NOTE_ASSET_HOST: &str = "note";
-const EXTERNAL_ASSET_HOST: &str = "doc";
+const DOCUMENT_ASSET_HOST: &str = "doc";
 const FILES_AVAILABLE_EVENT: &str = "files-available";
 
 #[derive(Default)]
@@ -77,115 +77,77 @@ fn open_external(url: String) -> OpenResult {
     browsers::open_external(&url)
 }
 
-/// 按需读取一篇笔记的正文。列表里只有摘要，正文从不常驻前端。
+// ------------------------------------------------------------------ 文档（文件）
+
 #[tauri::command]
-async fn note_load(store: State<'_, Store>, note_id: String) -> Result<String, String> {
-    store.note_load(&note_id).await
+fn documents_list(library: State<'_, Library>) -> Vec<DocumentInfo> {
+    library.list()
 }
 
-/// 只写这一篇正文，返回更新后的摘要给前端合并。
 #[tauri::command]
-async fn note_save(
-    store: State<'_, Store>,
-    note_id: String,
+fn document_open(
+    library: State<'_, Library>,
+    path: String,
+) -> Result<OpenedDocument, String> {
+    let (info, content) = library.open(&path)?;
+    Ok(OpenedDocument { info, content })
+}
+
+#[tauri::command]
+async fn document_save(
+    library: State<'_, Library>,
+    path: String,
     content: String,
-) -> Result<NoteSummary, String> {
-    store.note_save(&note_id, &content).await
+) -> Result<DocumentInfo, String> {
+    library.save(&path, &content).await
 }
 
 #[tauri::command]
-async fn note_create(store: State<'_, Store>, title: String) -> Result<NoteSummary, String> {
-    store.note_create(&title).await
+fn document_create(library: State<'_, Library>, name: String) -> Result<DocumentInfo, String> {
+    library.create(&name)
 }
 
 #[tauri::command]
-async fn note_remove(store: State<'_, Store>, note_id: String) -> Result<(), String> {
-    store.note_remove(&note_id).await
+fn document_rename(
+    library: State<'_, Library>,
+    path: String,
+    name: String,
+) -> Result<DocumentInfo, String> {
+    library.rename(&path, &name)
 }
 
 #[tauri::command]
-fn notes_open_folder(store: State<'_, Store>) -> OpenResult {
-    let path = store.paths.notes_dir.display().to_string();
-    browsers::open_external(&path)
-}
-
-// ------------------------------------------------------------------ 外部文件
-
-#[tauri::command]
-fn files_take_open_requests(external: State<'_, ExternalFiles>) -> Vec<ExternalFileOpenRequest> {
-    external.take_requests()
+fn document_delete(library: State<'_, Library>, path: String) -> Result<(), String> {
+    library.delete(&path)
 }
 
 #[tauri::command]
-fn files_save(
-    external: State<'_, ExternalFiles>,
-    id: String,
-    content: String,
-) -> ExternalFileSaveResult {
-    external.save(&id, &content)
+fn document_reveal(library: State<'_, Library>, path: String) -> OpenResult {
+    library.reveal(&path)
 }
 
 #[tauri::command]
-fn files_close(external: State<'_, ExternalFiles>, id: String) {
-    external.close(&id);
+fn library_open_folder(library: State<'_, Library>) -> OpenResult {
+    browsers::open_external(&library.root())
 }
 
+/// 系统（双击 / 命令行）排队的待打开文件。
 #[tauri::command]
-fn files_flush(external: State<'_, ExternalFiles>, inputs: Vec<ExternalFileFlushInput>) {
-    external.flush(inputs);
+fn documents_take_pending(library: State<'_, Library>) -> Vec<String> {
+    library.take_pending()
 }
 
 #[tauri::command]
 fn images_save(
-    store: State<'_, Store>,
-    external: State<'_, ExternalFiles>,
-    target: String,
-    id: String,
+    library: State<'_, Library>,
+    path: String,
     data: String,
 ) -> SavePastedImageResult {
-    let bytes = match base64::engine::general_purpose::STANDARD.decode(data.as_bytes()) {
-        Ok(bytes) => bytes,
-        Err(_) => {
-            return SavePastedImageResult {
-                ok: false,
-                message: Some("图片数据无效。".to_string()),
-                relative_path: None,
-                file_name: None,
-            }
-        }
-    };
-
-    if target == "note" {
-        return store.save_note_image(&id, &bytes);
-    }
-
-    let Some(path) = external.document_path(&id) else {
-        return SavePastedImageResult {
+    match base64::engine::general_purpose::STANDARD.decode(data.as_bytes()) {
+        Ok(bytes) => library.save_image(&path, &bytes),
+        Err(_) => SavePastedImageResult {
             ok: false,
-            message: Some("这个文件已经关闭。".to_string()),
-            relative_path: None,
-            file_name: None,
-        };
-    };
-    let stem = path
-        .file_stem()
-        .map(|value| value.to_string_lossy().to_string())
-        .unwrap_or_else(|| "文件".to_string());
-    let directory = path
-        .parent()
-        .map(|parent| parent.join("img").join(&stem))
-        .unwrap_or_else(|| std::path::PathBuf::from("img").join(&stem));
-
-    match images::store_pasted_image(&directory, &bytes) {
-        Ok(stored) => SavePastedImageResult {
-            ok: true,
-            message: None,
-            relative_path: Some(format!("img/{stem}/{}", stored.file_name)),
-            file_name: Some(stored.file_name),
-        },
-        Err(message) => SavePastedImageResult {
-            ok: false,
-            message: Some(message),
+            message: Some("图片数据无效。".to_string()),
             relative_path: None,
             file_name: None,
         },
@@ -195,6 +157,32 @@ fn images_save(
 #[tauri::command]
 fn clipboard_copy_text(text: String) -> OpenResult {
     screenshot::copy_text(&text)
+}
+
+// ------------------------------------------------------------------ 导出
+
+/// 把前端渲染好的 HTML 导出成 PDF：弹保存对话框 → 隐藏窗口渲染 → WebView2 PrintToPdf。
+#[tauri::command]
+async fn document_export_pdf(
+    app: AppHandle,
+    title: String,
+    html: String,
+) -> Result<PdfExportResult, String> {
+    tauri::async_runtime::spawn_blocking(move || pdf::export(&app, &title, html))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+/// 隐藏的打印窗口取走待导出的 HTML。
+#[tauri::command]
+fn pdf_payload(session: String) -> Option<String> {
+    pdf::payload(&session)
+}
+
+/// 打印窗口渲染完成，可以生成 PDF 了。
+#[tauri::command]
+fn pdf_ready(app: AppHandle, session: String) {
+    pdf::mark_ready(&app, &session);
 }
 
 // ------------------------------------------------------------------ 截图
@@ -297,6 +285,7 @@ fn register_protocols(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tau
         })
 }
 
+/// `http://qimu-file.localhost/doc/<文档绝对路径>?path=<相对图片路径>`
 fn serve_asset(
     app: &AppHandle,
     request: &tauri::http::Request<Vec<u8>>,
@@ -312,11 +301,10 @@ fn serve_asset(
 
     let path = request.uri().path();
     let segments: Vec<&str> = path.trim_start_matches('/').split('/').collect();
-    if segments.len() < 2 {
+    if segments.len() < 2 || segments[0] != DOCUMENT_ASSET_HOST {
         return not_found();
     }
-    let host = segments[0];
-    let id = percent_decode(segments[1]);
+    let document = percent_decode(segments[1]);
 
     let query = request.uri().query().unwrap_or_default();
     let source = query
@@ -328,16 +316,7 @@ fn serve_asset(
         return not_found();
     }
 
-    let asset = match host {
-        NOTE_ASSET_HOST => app.state::<Store>().read_note_asset(&id, &source),
-        EXTERNAL_ASSET_HOST => app
-            .state::<ExternalFiles>()
-            .document_root(&id)
-            .and_then(|root| images::read_asset_in(&root, &source)),
-        _ => None,
-    };
-
-    let Some(asset) = asset else {
+    let Some(asset) = app.state::<Library>().read_asset(&document, &source) else {
         return not_found();
     };
 
@@ -377,11 +356,11 @@ pub fn run() {
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
             show_main_window(app);
-            let files = collect_markdown_args(argv);
-            if !files.is_empty() {
-                let external = app.state::<ExternalFiles>();
-                for path in files {
-                    external.queue(path);
+            let pending = collect_markdown_args(argv);
+            if !pending.is_empty() {
+                let library = app.state::<Library>();
+                for path in pending {
+                    library.queue_open(path);
                 }
                 let _ = app.emit(FILES_AVAILABLE_EVENT, ());
             }
@@ -412,17 +391,20 @@ pub fn run() {
             browsers_list,
             open_link,
             open_external,
-            notes_open_folder,
-            note_load,
-            note_save,
-            note_create,
-            note_remove,
-            files_take_open_requests,
-            files_save,
-            files_close,
-            files_flush,
+            documents_list,
+            document_open,
+            document_save,
+            document_create,
+            document_rename,
+            document_delete,
+            document_reveal,
+            library_open_folder,
+            documents_take_pending,
             images_save,
             clipboard_copy_text,
+            document_export_pdf,
+            pdf_payload,
+            pdf_ready,
             screenshot_start,
             screenshot_shortcut,
             screenshot_overlay_context,
@@ -439,12 +421,12 @@ pub fn run() {
         .setup(|app| {
             let paths = store::AppPaths::discover();
             store::log_info(format!("数据目录：{}", paths.root.display()));
+            let library_dir = paths.library_dir.clone();
             app.manage(Store::new(paths));
-            app.manage(ExternalFiles::default());
+            app.manage(Library::new(library_dir));
             app.manage(ScreenshotState::default());
             app.manage(BrowserCache::default());
 
-            // 需要调试面板时设 WORKBENCH_DEVTOOLS=1。
             #[cfg(debug_assertions)]
             if std::env::var_os("WORKBENCH_DEVTOOLS").is_some() {
                 if let Some(window) = app.get_webview_window("main") {
@@ -455,19 +437,6 @@ pub fn run() {
             install_tray(app.handle())?;
             register_screenshot_shortcut(app.handle());
             queue_startup_files(app.handle());
-
-            // 主窗口默认 hidden，等前端挂载后自己调用 show；
-            // 这里再放一个保底线程，避免前端出错时窗口永远不出现。
-            let handle = app.handle().clone();
-            std::thread::spawn(move || {
-                std::thread::sleep(std::time::Duration::from_millis(1500));
-                if let Some(window) = handle.get_webview_window("main") {
-                    if !window.is_visible().unwrap_or(true) {
-                        let _ = window.show();
-                        let _ = window.set_focus();
-                    }
-                }
-            });
 
             // 后台预热抓屏用的 D3D11 设备：首次按 F1 就不必再付设备初始化成本。
             std::thread::spawn(|| {
@@ -482,6 +451,17 @@ pub fn run() {
                 if let Some(state) = handle.try_state::<BrowserCache>() {
                     if let Ok(mut guard) = state.0.lock() {
                         *guard = Some(detected);
+                    }
+                }
+            });
+
+            let handle = app.handle().clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(1500));
+                if let Some(window) = handle.get_webview_window("main") {
+                    if !window.is_visible().unwrap_or(true) {
+                        let _ = window.show();
+                        let _ = window.set_focus();
                     }
                 }
             });
@@ -574,8 +554,8 @@ fn queue_startup_files(app: &AppHandle) {
     if files.is_empty() {
         return;
     }
-    let external = app.state::<ExternalFiles>();
+    let library = app.state::<Library>();
     for path in files {
-        external.queue(path);
+        library.queue_open(path);
     }
 }

@@ -37,19 +37,6 @@ pub struct QuickLink {
     pub created_at: String,
 }
 
-/// 列表里的一条笔记：**只有摘要，没有正文**。
-/// 正文由 note_load 按需读取，避免把整个笔记库常驻在两个进程的堆里。
-#[derive(Serialize, Deserialize, Clone, Debug)]
-#[serde(rename_all = "camelCase")]
-pub struct NoteSummary {
-    pub id: String,
-    pub title: String,
-    #[serde(default)]
-    pub excerpt: String,
-    pub created_at: String,
-    pub updated_at: String,
-}
-
 /// 渲染进程看到的工作区结构。
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
@@ -61,38 +48,9 @@ pub struct WorkspaceData {
     pub links: Vec<QuickLink>,
     #[serde(default)]
     pub link_groups: Vec<QuickLinkGroup>,
-    #[serde(default)]
-    pub notes: Vec<NoteSummary>,
 }
 
 /// 落盘结构：笔记正文单独存成 `.md` 文件，这里只留元数据。
-#[derive(Serialize, Deserialize, Clone, Debug)]
-#[serde(rename_all = "camelCase")]
-pub struct PersistedWorkspace {
-    pub version: u32,
-    #[serde(default)]
-    pub todos: Vec<Todo>,
-    #[serde(default)]
-    pub links: Vec<QuickLink>,
-    #[serde(default)]
-    pub link_groups: Vec<QuickLinkGroup>,
-    #[serde(default)]
-    pub notes: Vec<PersistedNote>,
-}
-
-#[derive(Serialize, Deserialize, Clone, Debug)]
-#[serde(rename_all = "camelCase")]
-pub struct PersistedNote {
-    pub id: String,
-    pub title: String,
-    pub file: String,
-    /// 列表摘要缓存：有它启动时就不必把每篇正文读一遍。
-    #[serde(default)]
-    pub excerpt: String,
-    pub created_at: String,
-    pub updated_at: String,
-}
-
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct BrowserInfo {
@@ -123,40 +81,6 @@ impl OpenResult {
             message: Some(message.into()),
         }
     }
-}
-
-#[derive(Serialize, Deserialize, Clone, Debug)]
-#[serde(rename_all = "camelCase")]
-pub struct ExternalMarkdownDocument {
-    pub id: String,
-    pub name: String,
-    pub path: String,
-    pub content: String,
-    pub modified_at: String,
-}
-
-#[derive(Serialize, Deserialize, Clone, Debug)]
-#[serde(untagged)]
-pub enum ExternalFileOpenRequest {
-    Ok { ok: bool, document: ExternalMarkdownDocument },
-    Err { ok: bool, message: String },
-}
-
-#[derive(Serialize, Deserialize, Clone, Debug)]
-#[serde(rename_all = "camelCase")]
-pub struct ExternalFileSaveResult {
-    pub ok: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub message: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub modified_at: Option<String>,
-}
-
-#[derive(Serialize, Deserialize, Clone, Debug)]
-#[serde(rename_all = "camelCase")]
-pub struct ExternalFileFlushInput {
-    pub id: String,
-    pub content: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -291,4 +215,38 @@ pub struct ScreenshotPinZoomResult {
     pub height: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct PdfExportResult {
+    pub ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub canceled: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+/// 笔记库里的一个 Markdown 文件（列表项，不含正文）。
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct DocumentInfo {
+    /// 绝对路径，作为唯一标识。
+    pub path: String,
+    /// 文件名，含 .md 后缀。
+    pub name: String,
+    /// 所在目录。
+    pub dir: String,
+    pub modified_at: String,
+    pub bytes: u64,
+}
+
+/// `document_open` 的返回：列表项 + 正文。
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenedDocument {
+    pub info: DocumentInfo,
+    pub content: String,
 }

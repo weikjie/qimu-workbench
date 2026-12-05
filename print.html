@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: http://qimu-file.localhost; font-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+    />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light" />
+    <title>导出 PDF</title>
+    <style>
+      /* 打印壳：页面是 A4，正文撑满页边距之间的内容盒。这个窗口永远隐藏，
+         用户看到的只有最后的 PDF，所以这里只关心纸面上的排版。 */
+      @page {
+        size: A4;
+        margin: 18mm 16mm;
+      }
+
+      html,
+      body,
+      #root {
+        margin: 0;
+        padding: 0;
+        /* base.css 为屏幕窗口固定了 100% 高度和 overflow: hidden；
+           打印时必须让文档按内容自然流动，否则多页内容会被裁掉。 */
+        height: auto !important;
+        min-height: 0;
+        overflow: visible !important;
+        background: #ffffff;
+      }
+
+      body {
+        color: #263129;
+        font-family:
+          "MiSans", "HarmonyOS Sans SC", "PingFang SC", "Microsoft YaHei", "Segoe UI",
+          sans-serif;
+        /* 表格底色和代码块深色底要原样进 PDF。 */
+        -webkit-print-color-adjust: exact;
+        print-color-adjust: exact;
+      }
+
+      /* 用 #root 提高优先级，盖住预览样式（notes.css）里的 13.5px / 1.9：
+         导出的字号、行高应该接近阅读尺寸，而不是编辑器的紧凑预览。 */
+      #root .markdown-body {
+        max-width: none;
+        margin: 0;
+        padding: 0;
+        color: #4b584e;
+        font-family: inherit;
+        font-size: 15px;
+        line-height: 1.75;
+        white-space: normal;
+        overflow-wrap: break-word;
+        word-break: break-word;
+        /* 只要有一个元素横向溢出，Chromium 会把整份文档等比缩小；
+           裁掉正文容器的横向溢出，保证字号不被偷偷缩水。 */
+        overflow-x: clip;
+      }
+
+      #root .markdown-body > :first-child {
+        margin-top: 0 !important;
+      }
+
+      #root .markdown-body > :last-child {
+        margin-bottom: 0 !important;
+      }
+
+      /* 标题不要孤零零留在页尾。 */
+      #root .markdown-body h1,
+      #root .markdown-body h2,
+      #root .markdown-body h3,
+      #root .markdown-body h4 {
+        break-after: avoid;
+        page-break-after: avoid;
+      }
+
+      #root .markdown-body p,
+      #root .markdown-body li {
+        orphans: 3;
+        widows: 3;
+      }
+
+      /* 表格、代码块、引用、图片尽量整块留在同一页。 */
+      #root .markdown-body blockquote,
+      #root .markdown-body pre,
+      #root .markdown-body table,
+      #root .markdown-body img {
+        break-inside: avoid;
+        page-break-inside: avoid;
+      }
+
+      #root .markdown-body pre {
+        max-width: 100%;
+        overflow-x: visible;
+        /* 纸面比屏幕窄，代码改成可折行，避免被裁掉。 */
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+      }
+
+      #root .markdown-body table {
+        width: 100%;
+        max-width: 100%;
+        /* 预览样式给表格 11.5px；A4 上按 15px 正文等比放大一点更好读。 */
+        font-size: 13px;
+      }
+
+      #root .markdown-body pre code {
+        white-space: inherit;
+        font-size: 12.5px;
+      }
+
+      #root .markdown-body th,
+      #root .markdown-body td {
+        overflow-wrap: anywhere;
+        word-break: break-word;
+      }
+
+      #root .markdown-body img {
+        max-width: 100%;
+        height: auto;
+      }
+
+      #root .markdown-body a {
+        color: #3b5f49;
+      }
+
+      #root .pdf-empty {
+        margin: 0;
+        color: #78847b;
+        font-size: 13px;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/print-page.tsx"></script>
+  </body>
+</html>

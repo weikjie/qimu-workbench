@@ -39,7 +39,8 @@ export default defineConfig({
       input: {
         index: entry('./index.html'),
         shot: entry('./shot.html'),
-        pin: entry('./pin.html')
+        pin: entry('./pin.html'),
+        print: entry('./print.html')
       }
     }
   }

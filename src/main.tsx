@@ -12,7 +12,7 @@ import './app/app.css'
 import { ThemeProvider } from './theme/ThemeProvider'
 import { ToastProvider } from './components/ui/Toast'
 import { WorkspaceProvider } from './app/WorkspaceProvider'
-import { OpenFilesProvider } from './app/OpenFilesProvider'
+import { DocumentsProvider } from './app/DocumentsProvider'
 import { App } from './app/App'
 
 const container = document.getElementById('root')
@@ -23,9 +23,9 @@ createRoot(container).render(
     <ThemeProvider>
       <WorkspaceProvider>
         <ToastProvider>
-          <OpenFilesProvider>
+          <DocumentsProvider>
             <App />
-          </OpenFilesProvider>
+          </DocumentsProvider>
         </ToastProvider>
       </WorkspaceProvider>
     </ThemeProvider>
