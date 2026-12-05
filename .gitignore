@@ -1,6 +1,4 @@
 node_modules/
-out/
-release/
 dist/
 *.log
 .DS_Store
@@ -9,3 +7,7 @@ dist/
 !.env.example
 
 .screenshots/
+
+# Rust / Tauri
+src-tauri/target/
+src-tauri/gen/

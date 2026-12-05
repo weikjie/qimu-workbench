@@ -5,7 +5,7 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
 
 ROOT = Path(__file__).resolve().parent.parent
-RES = ROOT / "resources"
+RES = ROOT / "src-tauri" / "icons"
 RES.mkdir(exist_ok=True)
 S = 2048
 

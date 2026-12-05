@@ -2,6 +2,12 @@ export const EXTERNAL_ASSET_SCHEME = 'qimu-file'
 export const NOTE_ASSET_HOST = 'note'
 export const EXTERNAL_ASSET_HOST = 'doc'
 
+/**
+ * Tauri 在 Windows 上把自定义协议暴露成 `http://<scheme>.localhost`，
+ * 所以这里直接构造 WebView2 能识别的完整 URL。
+ */
+const EXTERNAL_ASSET_BASE = 'http://qimu-file.localhost'
+
 /** Streams frozen screen frames into the capture overlay without copying them
  * through IPC. See `src/main/screenshot.ts`. */
 export const SCREENSHOT_FRAME_SCHEME = 'qimu-shot'
@@ -19,7 +25,7 @@ function createAssetUrl(host: string, id: string, source: string): string | null
   const path = trimmed.split(/[?#]/, 1)[0]?.replace(/\\/g, '/')
   if (!path) return null
 
-  return `${EXTERNAL_ASSET_SCHEME}://${host}/${encodeURIComponent(id)}?path=${encodeURIComponent(path)}`
+  return `${EXTERNAL_ASSET_BASE}/${host}/${encodeURIComponent(id)}?path=${encodeURIComponent(path)}`
 }
 
 export function createExternalAssetUrl(documentId: string, source: string): string | null {

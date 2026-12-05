@@ -1,3 +1,5 @@
+import './bridge'
+import { getCurrentWindow } from '@tauri-apps/api/window'
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import './styles/tokens.css'
@@ -29,3 +31,12 @@ createRoot(container).render(
     </ThemeProvider>
   </StrictMode>
 )
+
+// 等 React 提交完首帧再显示窗口，避免白屏闪一下。
+requestAnimationFrame(() => {
+  requestAnimationFrame(() => {
+    void getCurrentWindow()
+      .show()
+      .catch(() => undefined)
+  })
+})

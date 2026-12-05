@@ -1,205 +1,159 @@
 # 栖木工作台
 
-一个安静、本地优先的桌面效率空间。使用 **Electron + React + TypeScript** 构建，把待办、常用网页和 Markdown 笔记收进同一个工作台。
+一个安静、本地优先的桌面效率空间：待办、快捷链接、Markdown 笔记、截图与贴图。
 
-![今日总览](docs/screenshots/overview.png)
+> 0.3.0 起桌面外壳从 Electron 迁移到 **Tauri v2**。前端 React 代码**一行未改**原样复用，只是把桌面能力那一层从 Electron 主进程换成了 Rust。迁移前后的实测对比见文末「性能对比」。
 
-## 功能
+## 技术栈
 
-- **今日总览**：集中查看完成进度、待办、快捷入口与最近笔记。
-- **待办清单**：快速添加（输入框会随内容自动换行，最多显示 50 行后改为框内滚动；回车添加，Shift + 回车换行）、按 P0–P3 设置优先级（显示并可直接调整于标题前）、分组展示、在优先级内按住拖动即可实时排序、其它待办会带动画让位（也支持聚焦拖动把手后按 ↑ / ↓ 移动），以及在待办清单和今日总览中复制到剪贴板；同时支持完成、内联编辑、筛选、删除与清除已完成。
-- **快捷链接**：收藏常去网页，点击即用浏览器打开；可针对每个链接指定使用已安装的 Chrome、Edge、Firefox、Brave、Vivaldi 或 Opera，也可以交给系统默认浏览器。链接可以放进自定义分组，按住卡片移动即可拖动排序，也可以直接拖进其他分组；聚焦卡片上的拖动把手后还能按 ↑ / ↓ 调整同组顺序。
-- **Markdown 笔记**：全幅编辑画布与可收起的笔记列表，支持编辑 / 双栏 / 预览三种视图、格式工具栏、搜索、自动保存、字数统计，以及表格、任务列表、代码块等常用语法。每篇内置笔记都是笔记文件夹中的独立 `.md` 文件，可用其他编辑器直接打开；笔记列表底部的“笔记文件夹”按钮可打开所在目录。编辑器支持直接从剪贴板粘贴图片：图片保存到笔记文件夹的 `img/<笔记名>/` 下，并在正文中插入相对路径引用；打开的外部文件则保存到该文件所在目录的 `img/<文件名>/` 下。安装后还可从资源管理器右键打开外部 `.md` / `.markdown` 文件，并在工作台内写回原文件；文档中以相对路径引用的图片会按文件所在目录解析显示。
-- **截图标注**：按 `F1`（被其他应用占用时自动改用 `Ctrl+Shift+F1`）冻结屏幕并框选区域，框选前会以 5× 正方形预览实时放大光标附近的画面，用 1px 十字线标出光标位置；预览下方显示该像素的颜色和快捷键提示，按 `Shift` 在 `#FFFFFF` 与 `rgb(255, 255, 255)` 之间切换，按 `C` 复制色值。框选后可通过四边和四角共八个控制点调整截图范围；支持矩形、直线、圆形、画笔、箭头、文本和马赛克标注，可调整颜色、粗细、字号与马赛克程度，并支持撤销与重做；完成后可复制到剪贴板、把标注结果钉住，或保存为 PNG；钉住后的贴图可拖动、滚轮缩放。按 `Esc` 取消。
-- **托盘运行**：点击窗口右上角关闭按钮只会隐藏到系统托盘，工作台继续在后台运行；右键托盘图标选择“退出”才会完全退出。
-- **本地优先**：无需账号，工作台数据保存在本机；从托盘退出时还会做一次同步落盘。
-- **浅色主题**：所有颜色经由语义化 CSS 变量提供，功能组件与主题样式解耦。
+| 层 | 技术 |
+|---|---|
+| 外壳 | Tauri 2.13（Rust 1.100，edition 2021） |
+| 渲染 | WebView2 158 + React 19.3 + Vite 8.3 |
+| 抓屏 | Windows Graphics Capture（`windows` crate 0.62） |
+| 剪贴板 | arboard 3 |
+| 图片 | image 0.25（只用来解码 PNG 送剪贴板） |
 
-| 待办清单 | 快捷链接 |
-| --- | --- |
-| ![待办清单](docs/screenshots/todos.png) | ![快捷链接](docs/screenshots/links.png) |
+## 目录
 
-![Markdown 笔记](docs/screenshots/notes.png)
+```
+src/                 前端（从 src/renderer/src 原样复制）
+  bridge.ts          ← 新增：用 Tauri invoke 实现 window.workbench
+  shared/api.ts      WorkbenchApi 契约（未改）
+src-tauri/
+  src/lib.rs         应用装配：托盘、全局快捷键、IPC 命令、自定义协议
+  src/store.rs       工作区持久化（workspace.json + 每篇笔记一个 .md）
+  src/external.rs    外部打开的 Markdown 文件
+  src/images.rs      粘贴图片落盘与安全读取
+  src/browsers.rs    浏览器探测、链接打开
+  src/screenshot.rs  截图会话：浮层窗口、BMP 帧协议、复制/保存/贴图
+  src/screenshot_capture.rs  WGC 抓屏（D3D11 设备复用 + 预热）
+```
 
-## 快速开始
-
-环境要求：Node.js >= 22.12，pnpm 12（项目锁定 `pnpm@12.4.2`）。
+## 开发
 
 ```bash
 pnpm install
-pnpm dev
+pnpm dev:web      # 终端 A：Vite dev server（127.0.0.1:1420）
+pnpm dev          # 终端 B：tauri dev
 ```
 
-常用命令：
+> `tauri dev` 会自己拉起 `beforeDevCommand`，也可以只跑 `pnpm dev`。
 
-| 命令 | 说明 |
-| --- | --- |
-| `pnpm dev` | 启动 Vite 开发服务器与 Electron，支持渲染层热更新 |
-| `pnpm typecheck` | 分别检查主进程与渲染层 TypeScript |
-| `pnpm build` | 类型检查并生成生产构建到 `out/` |
-| `pnpm start` | 用 Electron 预览生产构建（仍使用开发数据目录） |
-| `pnpm package:win` | 生成 Windows NSIS 安装包到 `release/` |
+## 构建
 
-> Electron 的运行时二进制默认从 GitHub 下载。仓库内的 `.npmrc` 已配置 npmmirror 镜像以加快安装；如需换回官方源，删除其中 `electron_mirror` 一行即可。打包配置使用本机 `node_modules/electron/dist`，因此无需再次下载 Electron。
+推荐一条龙（会自动处理 `custom-protocol`，并产出 NSIS 安装包）：
 
-打包完成后：
-
-- 安装包：`release/栖木工作台 Setup 0.2.2.exe`
-- 免安装运行：`release/win-unpacked/栖木工作台.exe`
-
-当前安装包未进行代码签名。在本机自用没有问题；正式对外分发时建议配置 Windows 代码签名证书，以减少 SmartScreen 提示。
-
-首次打开会自动放入一组可自由修改或删除的示例待办、快捷链接，并在 `notes/` 目录生成两篇真实的 Markdown 说明笔记。
-
-### 用栖木工作台打开 Markdown 文件
-
-安装包会为 `.md` 和 `.markdown` 注册文件关联：
-
-1. 在资源管理器中右键 Markdown 文件，选择 **使用栖木工作台打开**。
-2. 也可以在 **打开方式** 中选择 **栖木工作台**，或将它设为默认应用。
-3. 文件打开后会在左侧“已打开的文件”中出现，编辑内容会自动写回原文件；文档中的相对路径图片会按原文件目录解析。点击标题右侧的关闭按钮可回到笔记库。
-
-Windows 10 / 11 的默认应用由系统保护，安装程序只能注册应用，不能静默替换已有的默认打开方式。若设置为默认应用，请在系统设置中确认。Windows 11 若在精简右键菜单里看不到自定义项，可在“显示更多选项”中查看。卸载时会清理本应用注册的右键菜单与文件关联。
-
-### 关闭到托盘
-
-点击窗口右上角的关闭按钮不会退出应用，而是隐藏到 Windows 系统托盘：
-
-- 左键单击托盘图标，或选择 **打开栖木工作台**，可恢复窗口。
-- 右键托盘图标，选择 **退出**，才会真正结束进程。
-- 托盘菜单顶部的 **截图** 可以直接开始截图；若 `F1` 已被其他应用占用，菜单会显示实际生效的备用快捷键。
-- 在托盘运行期间，快捷链接、文件关联等仍然可用；再次从资源管理器打开 Markdown 文件会恢复窗口并打开文件。
-
-### 截图与标注
-
-按 `F1`、点击顶栏的相机按钮，或使用托盘菜单中的 **截图** 开始截图。应用会先冻结当前屏幕，然后覆盖一层框选界面：
-
-> 覆盖层只在冻结画面绘制完成后才显示。截屏与框选窗口的启动是并行进行的，冻结画面以原始位图直接流式送入覆盖层，省去了 PNG 编码与剪贴板式的中转，因此在配置较低的电脑上也不会出现“黑屏 → 白屏 → 正在准备截图”的中间闪烁。
-
-1. 移动光标时，光标旁会实时显示其附近的 5× 正方形放大预览，预览中的 1px 十字线交叉点就是光标所在像素；预览下方显示该像素的颜色和快捷键提示，按 `Shift` 切换 HEX / RGB 格式，按 `C` 复制当前色值。随后拖动鼠标框选截图区域，也可以直接在任意一块屏幕上开始框选。
-2. 框选完成后，选区四边和四角会出现八个控制点，拖动它们可以继续调整截图范围；工具栏会跟随选区移动。
-3. 框选完成后显示标注工具栏，支持矩形、直线、圆形、画笔、箭头、文本和马赛克，可调整颜色、线条粗细、文本字号与马赛克程度。聚焦标注界面时，`R` / `L` / `E` / `P` / `A` / `T` / `M` 可快速切换工具，`Ctrl+Z` 撤销、`Ctrl+Shift+Z` 重做。
-4. 点击 **复制** 写入剪贴板，点击 **钉住** 把标注结果变成置顶悬浮图，或点击 **保存** 选择本地路径并保存为 PNG。
-5. 按 `Esc` 取消截图。正在输入文本或绘制标注时，第一次 `Esc` 会先退出当前编辑状态。
-
-贴图窗口支持：
-
-- 按住图片即可拖动位置，滚轮缩放。
-- 悬停后右上角出现复制、保存和关闭按钮；`Ctrl+C` 复制、`Ctrl+S` 保存、`Esc` 关闭。
-- 贴图内容不会写入工作台数据，关闭贴图或退出应用后即释放。
-
-> 全局快捷键会优先注册 `F1`。如果 `F1` 已被其他应用占用，应用会自动退到 `Ctrl+Shift+F1`，并在托盘菜单与顶栏按钮提示中显示实际生效的快捷键；顶栏相机按钮和托盘菜单始终可用。截图时当前屏幕会被冻结并覆盖任务栏，框选区域默认在一块显示器内完成。
-
-## 数据与安全
-
-### 开发 / 生产数据隔离
-
-两个环境使用各自独立的目录、Chromium 会话与单实例锁，可以同时运行而互不影响：
-
-| 环境 | 数据目录 |
-| --- | --- |
-| 生产环境（安装包 / `win-unpacked`） | `~/.qimu-workbench` |
-| 开发环境（`pnpm dev` / `pnpm start`） | `~/.qimu-workbench-dev` |
-
-内置笔记保存在各自目录下的 `notes/*.md`，每篇一个真实 Markdown 文件；`workspace.json` 只保存待办、快捷链接和笔记索引（ID、标题、文件名、时间），不再保存笔记正文。粘贴的图片保存在 `notes/img/<笔记名>/`，以笔记文件为基准写入相对路径引用。Windows 上 `~` 即 `%USERPROFILE%`；环境由 Electron 的 `app.isPackaged` 判定。
-
-```text
-~/.qimu-workbench/
-├─ workspace.json          待办、快捷链接与分组、笔记索引
-├─ notes/
-│  ├─ 欢迎来到栖木.md
-│  ├─ Markdown 语法速查.md
-│  └─ img/
-│     └─ 欢迎来到栖木/
-│        └─ image-20261108-012345-a1b2c3d4.png
-└─ runtime/                Chromium 缓存、Local Storage、单实例锁等运行数据
+```bash
+pnpm build
 ```
 
-- 保存策略：工作台索引约 380ms、外部 Markdown 文件约 420ms 防抖写入；从托盘退出或页面卸载时通过同步 IPC 补写，避免最后几个字符丢失；写入采用临时文件替换。待办的优先级与手动排序、快捷链接的分组与顺序都保存在 `workspace.json` 中。数据文件当前版本为 3；读取旧版本（版本 2）的数据时会自动迁移，原有链接先归入“未分组”，缺少优先级或排序信息的待办会自动补全。
-- 笔记文件：标题变化时文件名会跟随更新；删除笔记会删除对应 `.md` 文件，并清理当前笔记名对应的图片目录；若 `workspace.json` 丢失，应用可从 `notes/` 目录恢复笔记。改名后的笔记会沿用改名前的图片目录，已写入的图片引用不会失效，新粘贴的图片则使用改名后的目录。在其他编辑器中修改文件后，重启工作台即可读取最新内容。
-- 运行数据：`runtime/` 只存放 Chromium 缓存和运行时状态，关闭应用后可安全清理，应用会自动重建；它不包含待办、链接或笔记正文。
-- 进程隔离：渲染层不开启 Node.js，启用 `contextIsolation` 与沙箱，只通过 preload 暴露最小 API。
-- 文件保护：从系统打开的外部 Markdown 文件由主进程读取并登记；渲染层只能凭本次打开的文档 ID 保存内容，不能构造任意文件路径或写入其他文件。内置笔记文件名也由主进程校验，避免路径穿越。
-- 图片保护：`qimu-file` 协议只对当前已打开的文档或已落盘的笔记提供图片，按文档 / 笔记目录解析相对路径，并只允许常见图片扩展名，不能作为通用文件读取接口；笔记图片还会限制在笔记目录内，避免路径穿越。
-- 图片粘贴：主进程只接受渲染层通过当前笔记 / 已打开文件 ID 发来的图片数据，文件名、目录和扩展名均由主进程按图片文件头生成；支持 PNG、JPEG、GIF、WebP、AVIF、BMP、ICO，单张不超过 32 MB。
-- 图片清理：保存笔记和启动时，主进程会核对所有笔记正文与各自图片目录（`notes/img/<笔记名>/`），删除不再被任何笔记引用的图片文件；刚粘贴、引用尚未保存的图片会短暂保留，避免误删。其他文件和目录本身不会被清理。
-- 链接保护：只接受 `http://` / `https://` 地址；浏览器打开目标只能来自主进程探测到的可执行文件，渲染层无法传入任意命令路径；Markdown 预览经 DOMPurify 清洗，外部链接交给系统打开。
-- 浏览器探测：优先检查各平台常见安装路径，Windows 下再通过注册表 `App Paths` 兜底，结果在本次运行内缓存。
-- 截图保护：截图会话由主进程按显示器创建；覆盖层只能凭当前会话 ID 和本窗口的显示器 ID 读取对应的冻结画面，复制、保存、贴图等动作都由主进程校验并执行，渲染层无法指定任意文件路径。`qimu-shot` 协议按会话 ID 与显示器 ID 匹配冻结画面，覆盖层绘制完成后立即释放主进程中的原始位图，不能作为通用画面读取接口。截图与贴图画面只在本机内存和剪贴板 / 用户选择的本地文件中流转，不会上传网络。
+手工两步构建也可以，但 **`--features custom-protocol` 不能省**：
 
-## 性能设计
-
-- 截图覆盖层与贴图窗口各自使用独立的轻量入口（`shot.html` / `pin.html`），不加载工作台视图、Markdown 解析和主样式表；截屏与覆盖层启动并行进行，覆盖层只在冻结画面绘制完成后显示。
-- 渲染产物默认压缩；工作台窗口、截图覆盖层与贴图窗口共用同一份 React 运行时，避免重复下载和编译。
-- 启动时不再同步探测浏览器；注册表扫描放到窗口就绪之后，避免拖慢首次绘制。
-
-## 目录结构
-
-```text
-src/
-├─ shared/                 纯类型与共享契约（无 Electron 依赖）
-│  ├─ types.ts             Todo / QuickLink / MarkdownNote / 外部文件契约
-│  ├─ priorities.ts        待办优先级 P0–P3 与校验
-│  ├─ assets.ts            外部 Markdown 图片的协议地址
-│  ├─ api.ts               preload API 与 IPC channel 契约
-│  ├─ screenshot.ts        截图会话、显示器、贴图与动作契约
-│  └─ defaults.ts          首次启动内容
-├─ main/                   主进程
-│  ├─ index.ts             窗口、安全策略、IPC 注册
-│  ├─ data-paths.ts        开发/生产数据目录
-│  ├─ store.ts             工作台索引、笔记文件同步与恢复
-│  ├─ note-files.ts        内置笔记的 .md 文件读写与文件名规则
-│  ├─ note-images.ts       笔记图片的保存与读取
-│  ├─ note-image-cleanup.ts 未引用笔记图片的识别与清理
-│  ├─ image-files.ts       图片格式识别、目录读取与写入
-│  ├─ external-files.ts    外部 Markdown 文件读取、保存与路径白名单
-│  ├─ screenshot.ts        屏幕捕获、截图覆盖层、贴图窗口、剪贴板与保存
-│  └─ browsers.ts          已安装浏览器探测与指定浏览器打开
-├─ preload/                类型化 contextBridge
-└─ renderer/
-   ├─ index.html           工作台窗口入口
-   ├─ shot.html            截图覆盖层入口（固定深色底，首帧不闪白）
-   ├─ pin.html             贴图窗口入口（透明底）
-   └─ src/
-      ├─ main.tsx          工作台渲染入口
-      ├─ overlay.tsx       截图覆盖层 / 贴图窗口的轻量渲染入口
-      ├─ app/              应用壳、侧边栏、顶栏、WorkspaceProvider、OpenFilesProvider
-      ├─ features/         业务模块，彼此独立
-      │  ├─ overview/
-      │  ├─ todos/         待办清单与自动换行的快速添加
-      │  ├─ links/         快捷链接、分组与拖动排序
-      │  ├─ notes/
-      │  └─ screenshot/    截图覆盖层、标注工具与贴图窗口
-      ├─ components/
-      │  ├─ ui/            Button、Modal、Toast、Segmented、PriorityBadge 等
-      │  └─ layout/        PageHeader、BrandMark
-      ├─ services/desktop.ts  渲染层唯一与 Electron 通信的入口
-      ├─ hooks/            浏览器探测、文本框自动增高等可复用 React hooks
-      ├─ lib/              格式化、URL、Markdown、优先级等纯函数
-      ├─ theme/            ThemeProvider 与主题注册表
-      └─ styles/
-         ├─ tokens.css     字体、间距、圆角、动效等非颜色 token
-         ├─ tones.css      快捷链接品牌色
-         ├─ base.css       全局重置
-         ├─ animations.css 共享动效（载入旋转等）
-         └─ themes/light.css  当前浅色主题的语义颜色 token
+```bash
+pnpm build:web
+cd src-tauri && cargo build --release --features custom-protocol
 ```
 
-### 分层原则
+> 踩过的坑：忘了这个 feature，Tauri 会认为仍在开发期，转而连接 `devUrl`（127.0.0.1:1420），
+> 打包后的应用直接白屏报 `ERR_CONNECTION_REFUSED`，而且 `strings` 也看不出异常——
+> `devUrl` 本来就会作为配置内嵌进二进制。
 
-1. **业务与 UI 分离**：业务组件只消费 `useWorkspace()` 提供的状态与 action；通用交互放在 `components/ui`，页面骨架放在 `components/layout`。
-2. **功能模块独立**：每个 feature 拥有自己的视图、局部组件与样式；总览只通过统一的 action 和导航回调触达其他模块。
-3. **桌面能力隔离**：feature 不直接访问 `window.workbench`，统一经过 `services/desktop.ts`。以后做 Web / 移动端时，可直接替换这一层实现。
-4. **主题与组件解耦**：组件样式只引用语义变量（如 `--color-surface`、`--color-accent`），不直接写浅色值。
+产物：`src-tauri/target/release/qimu-workbench.exe`，**4.2 MB**（Electron 版安装包 117 MB）。
 
-### 添加新主题
+### 工具链要求
 
-1. 复制 `src/renderer/src/styles/themes/light.css` 为新主题文件，覆盖同名语义变量。
-2. 在 `main.tsx` 引入新主题样式。
-3. 在 `theme/ThemeProvider.tsx` 的 `THEMES` 注册表中增加主题项。
+- Rust ≥ 1.82
+- Windows 上二选一：
+  - MSVC（Visual Studio Build Tools + Windows SDK）—— 官方推荐；
+  - **GNU**：`rustup default stable-x86_64-pc-windows-gnu` + MinGW-w64，链接需要 `gcc`/`dlltool`/`ld`。
+    本机就是这条路：`~/.cargo`（rustup）+ `~/mingw64`（winlibs 便携版，加入 PATH）。
+    注意 `crate-type` 必须是 `["rlib"]`，带 `cdylib` 时 GNU ld 会撞 `export ordinal too large`。
+- WebView2 Runtime（Win10 19045 一般由 Edge 自带）
 
-现有组件无需改动。若新增功能需要新的颜色，同样在主题文件中补充语义 token，而不是在组件 CSS 中写死颜色。
+本机相关配置（供重装参考）：
 
-## 当前范围
+```toml
+# ~/.cargo/config.toml
+[http]
+proxy = "http://127.0.0.1:7897"      # 本地 Clash
+check-revoke = false
 
-当前针对桌面端实现，并在 Windows 上验证。主进程已包含 macOS / Linux 的常见浏览器路径，但窗口控制样式目前以 Windows 的无边框标题栏为默认目标；截图覆盖层使用 Windows 原生全屏窗口并已验证单显示器流程，多显示器时会为每块屏幕分别创建覆盖层，框选在一屏内完成。macOS 需要先在“系统设置 → 隐私与安全性 → 屏幕录制”中授权。未来扩展移动或 Web 端时，渲染层业务模块可以复用，Electron 相关的 `main/`、`preload/` 与 `services/desktop.ts` 需要替换为对应平台的实现。
+[source.crates-io]
+replace-with = 'rsproxy-sparse'
+[source.rsproxy-sparse]
+registry = "sparse+https://rsproxy.cn/index/"
+```
+
+```powershell
+# rustup 发布源走清华镜像（已 setx 到用户环境变量）
+RUSTUP_DIST_SERVER = https://mirrors.tuna.tsinghua.edu.cn/rustup
+```
+
+## 数据兼容
+
+沿用 Electron 版的数据目录，**首次启动直接读到原数据**：
+
+- 生产：`~/.qimu-workbench/`
+- 开发（debug 构建）：`~/.qimu-workbench-dev/`
+
+`workspace.json` 仍是 version 3 结构：待办/链接存元数据，每篇笔记是 `notes/*.md` 独立文件，图片在 `notes/img/<笔记名>/`。
+
+## 截图管线（本次性能重点）
+
+Electron 版的路径是：
+`desktopCapturer.getSources`（全分辨率截图，逐屏）→ 每屏一个 BrowserWindow（各自一个渲染进程）→ 自定义协议传图。
+
+新实现：
+
+1. **只抓光标所在的一块屏** → 只开一个浮层窗口，不再按屏数乘上渲染进程。
+2. **WGC 直接拿 GPU 纹理**：D3D11 设备 + 抓取通路在进程内**常驻复用**，启动后再后台**预热**一次，所以第一次按 F1 也不必付设备初始化成本。
+3. **零编码传输**：抓到的 BGRA 前面拼 54 字节 BMP 头，直接由自定义协议 `qimu-shot://` 吐给 WebView2，解码跑在浏览器图片线程。Rust 侧不解码、不编码、不 base64。
+4. 标注仍画在 canvas 上，导出时只裁剪选区，PNG 编码是唯一一次编码。
+
+实测（1920×1080，单屏，release）：
+
+| 场景 | 耗时 |
+|---|---|
+| 未预热时的首次抓屏 | ~303 ms |
+| **加了启动预热后**（release，连测三次） | **66 ms / 59 ms / 65 ms** |
+
+其中 59–66 ms 含 WGC 等一帧（约 16–33 ms）+ 显存读回 + 前端拿到图。
+D3D11 设备在启动 1.2 s 后由后台线程建好，所以第一次按 F1 也走热路径。
+
+> 对照：Electron 版按原代码注释，单屏 PNG 编码在慢机器上就要“数百毫秒”，且是多屏串行。这里没有对 Electron 版做过实测，不给出对比数字。
+
+## 端到端验证结果
+
+在本机（Win10 19045 / 1920×1080 / 单屏）实机跑通：
+
+- 主界面渲染、工作区读写、笔记 Markdown 预览 ✅
+- F1 截图 → 冻结帧浮层 → 框选 → 标注工具栏 → 复制到剪贴板（校验得到 560×440 图片）✅
+- 钉住（贴图窗口浮于最上层）✅
+- 托盘菜单、全局快捷键、单实例 ✅
+
+## 性能对比（同一台机器、同一方法实测）
+
+| 指标 | Electron 45 | Tauri 2.13 |
+|---|---|---|
+| 进程数 | 4 | 7 |
+| 总 WorkingSet | 317 MB | 388 MB |
+| 私有内存 | 234 MB | 284 MB |
+| 主进程本身 | 97 MB | **22 MB** |
+| 启动到窗口可见 | 667 ms | **85 ms** |
+| 安装包 | 117 MB | **4.2 MB** |
+| 安装后占用 | 358 MB | ~15 MB |
+| 空载 CPU | 0% | 0.2% |
+
+**内存这一项 Tauri 没有赢。** Rust 主进程只有 22 MB（Electron 主进程 97 MB），但 WebView2 要自带一整套 Edge 浏览器进程树（browser 109 MB + GPU 70 MB + renderer 111 MB + 2 个 utility 57 MB + crashpad 8 MB），加起来比 Electron 的进程模型更重。
+
+也就是说：**换成 Tauri 换来的是体积、启动速度和截图延迟，不是内存。**
+
+## 已知差异与后续
+
+1. **内存没有下降**：如需要压内存，得从数据层做（笔记列表只存摘要、正文按需加载 —— Electron 版也是这个问题）。
+2. **多显示器截图退化为单屏**：只抓光标所在屏。前端仍按多屏协议工作（`session.displays` 长度为 1），扩展时在 `start_inner` 里补多屏浮层即可。
+3. **Windows 上是原生标题栏**：`titleBarStyle: "Overlay"` 只在 macOS 生效。业务 CSS 的 `-webkit-app-region: drag` 在 wry 下可用（已开 `IsNonClientRegionSupportEnabled`）。
+4. **`flush` 没有同步 IPC**：Tauri 无同步调用，关窗前只能 fire-and-forget。正常流程靠 380 ms 防抖自动保存 + Rust 侧关窗时 `flush_sync()` 兜底，极端情况下最后 380 ms 的编辑可能丢。
+5. **前端两处 `window.close()` 在 WebView2 下是 no-op**（fatal 分支），已由 Rust 在 context 缺失时主动收窗口兜底。
+6. **未做的前端优化**：笔记侧栏虚拟列表、拆分 WorkspaceProvider context。这两项在 Electron 版同样存在，属于独立的优化项，与框架无关。
