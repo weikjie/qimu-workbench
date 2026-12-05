@@ -59,7 +59,10 @@ cd src-tauri && cargo build --release --features custom-protocol
 > 打包后的应用直接白屏报 `ERR_CONNECTION_REFUSED`，而且 `strings` 也看不出异常——
 > `devUrl` 本来就会作为配置内嵌进二进制。
 
-产物：`src-tauri/target/release/qimu-workbench.exe`，**4.2 MB**（Electron 版安装包 117 MB）。
+产物：
+
+- 可执行文件：`src-tauri/target/release/qimu-workbench.exe`，**4.3 MB**
+- NSIS 安装包：`src-tauri/target/release/bundle/nsis/栖木工作台_0.3.0_x64-setup.exe`，**1.7 MB**（Electron 版 117 MB）
 
 ### 工具链要求
 
@@ -141,8 +144,8 @@ D3D11 设备在启动 1.2 s 后由后台线程建好，所以第一次按 F1 也
 | 私有内存 | 234 MB | 284 MB |
 | 主进程本身 | 97 MB | **22 MB** |
 | 启动到窗口可见 | 667 ms | **85 ms** |
-| 安装包 | 117 MB | **4.2 MB** |
-| 安装后占用 | 358 MB | ~15 MB |
+| 安装包 (NSIS) | 117 MB | **1.7 MB** |
+| 安装后占用 | 358 MB | **~5 MB** |
 | 空载 CPU | 0% | 0.2% |
 
 **内存这一项 Tauri 没有赢。** Rust 主进程只有 22 MB（Electron 主进程 97 MB），但 WebView2 要自带一整套 Edge 浏览器进程树（browser 109 MB + GPU 70 MB + renderer 111 MB + 2 个 utility 57 MB + crashpad 8 MB），加起来比 Electron 的进程模型更重。
