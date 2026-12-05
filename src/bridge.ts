@@ -164,7 +164,7 @@ export const workbench: WorkbenchApi = {
     create: (name: string): Promise<DocumentInfo> => invoke('document_create', { name }),
     rename: (path: string, name: string): Promise<DocumentInfo> =>
       invoke('document_rename', { path, name }),
-    remove: (path: string): Promise<void> => invoke('document_delete', { path }),
+    hide: (path: string): Promise<void> => invoke('document_hide', { path }),
     reveal: (path: string): Promise<OpenResult> => invoke('document_reveal', { path }),
     openLibrary: (): Promise<OpenResult> => invoke('library_open_folder'),
     takePending: (): Promise<string[]> => invoke('documents_take_pending'),

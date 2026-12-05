@@ -116,9 +116,10 @@ fn document_rename(
     library.rename(&path, &name)
 }
 
+/// 只把文档从侧栏列表移除，磁盘上的 .md 和 .assets 目录原样保留。
 #[tauri::command]
-fn document_delete(library: State<'_, Library>, path: String) -> Result<(), String> {
-    library.delete(&path)
+fn document_hide(library: State<'_, Library>, path: String) -> Result<(), String> {
+    library.hide(&path)
 }
 
 #[tauri::command]
@@ -396,7 +397,7 @@ pub fn run() {
             document_save,
             document_create,
             document_rename,
-            document_delete,
+            document_hide,
             document_reveal,
             library_open_folder,
             documents_take_pending,
@@ -422,8 +423,9 @@ pub fn run() {
             let paths = store::AppPaths::discover();
             store::log_info(format!("数据目录：{}", paths.root.display()));
             let library_dir = paths.library_dir.clone();
+            let hidden_file = paths.root.join("library.json");
             app.manage(Store::new(paths));
-            app.manage(Library::new(library_dir));
+            app.manage(Library::new(library_dir, hidden_file));
             app.manage(ScreenshotState::default());
             app.manage(BrowserCache::default());
 

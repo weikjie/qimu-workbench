@@ -46,7 +46,8 @@ interface DocumentsContextValue {
   open: (path: string) => Promise<void>
   create: () => Promise<void>
   rename: (name: string) => Promise<void>
-  remove: (path: string) => Promise<void>
+  /** 只从列表移除，不删磁盘文件。 */
+  hide: (path: string) => Promise<void>
   reveal: (path: string) => Promise<void>
   updateContent: (next: string) => void
   saveNow: () => Promise<void>
@@ -232,10 +233,10 @@ export function DocumentsProvider({ children }: { children: ReactNode }): React.
     [refresh]
   )
 
-  const remove = useCallback(
+  const hide = useCallback(
     async (path: string): Promise<void> => {
       try {
-        await desktop.deleteDocument(path)
+        await desktop.hideDocument(path)
         const remaining = await desktop.listDocuments()
         setDocuments(remaining)
         if (activePathRef.current === path) {
@@ -250,7 +251,7 @@ export function DocumentsProvider({ children }: { children: ReactNode }): React.
           }
         }
       } catch (error) {
-        console.error('Unable to delete document:', error)
+        console.error('Unable to hide document:', error)
       }
     },
     [clearSaveTimer, open]
@@ -282,7 +283,7 @@ export function DocumentsProvider({ children }: { children: ReactNode }): React.
       open,
       create,
       rename,
-      remove,
+      hide,
       reveal,
       updateContent,
       saveNow,
@@ -300,7 +301,7 @@ export function DocumentsProvider({ children }: { children: ReactNode }): React.
       open,
       create,
       rename,
-      remove,
+      hide,
       reveal,
       updateContent,
       saveNow,

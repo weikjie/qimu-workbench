@@ -146,15 +146,73 @@ pub struct Library {
     /// 允许访问的文档（库内文件 + 用户显式打开过的文件）。
     allowed: Mutex<HashSet<PathBuf>>,
     pending: Mutex<Vec<PathBuf>>,
+    /// 用户从列表里移除、但文件仍在磁盘上的文档。
+    hidden: Mutex<HashSet<PathBuf>>,
+    /// hidden 集合的落盘位置。
+    hidden_file: PathBuf,
 }
 
 impl Library {
-    pub fn new(dir: PathBuf) -> Self {
+    pub fn new(dir: PathBuf, hidden_file: PathBuf) -> Self {
         let _ = std::fs::create_dir_all(&dir);
+        let hidden = std::fs::read_to_string(&hidden_file)
+            .ok()
+            .and_then(|text| serde_json::from_str::<Vec<String>>(&text).ok())
+            .map(|list| {
+                list.into_iter()
+                    .map(|item| PathBuf::from(item))
+                    .collect::<HashSet<PathBuf>>()
+            })
+            .unwrap_or_default();
         Self {
             dir,
             allowed: Mutex::new(HashSet::new()),
             pending: Mutex::new(Vec::new()),
+            hidden: Mutex::new(hidden),
+            hidden_file,
+        }
+    }
+
+    fn is_hidden(&self, path: &Path) -> bool {
+        let target = normalize(path);
+        self.hidden
+            .lock()
+            .map(|hidden| hidden.contains(&target))
+            .unwrap_or(false)
+    }
+
+    fn persist_hidden(&self) {
+        let list: Vec<String> = match self.hidden.lock() {
+            Ok(hidden) => hidden
+                .iter()
+                .map(|path| path.to_string_lossy().to_string())
+                .collect(),
+            Err(_) => return,
+        };
+        if let Ok(serialized) = serde_json::to_string_pretty(&list) {
+            if let Err(error) = std::fs::write(&self.hidden_file, serialized) {
+                crate::store::log_warn(format!("could not persist hidden list: {error}"));
+            }
+        }
+    }
+
+    /// 从列表里移除（**不碰磁盘文件**）。
+    pub fn hide(&self, raw: &str) -> Result<(), String> {
+        let path = self.require_allowed(raw)?;
+        if let Ok(mut hidden) = self.hidden.lock() {
+            hidden.insert(normalize(&path));
+        }
+        self.persist_hidden();
+        Ok(())
+    }
+
+    /// 显式打开时让它重新出现在列表里。
+    fn reveal_in_list(&self, path: &Path) {
+        if let Ok(mut hidden) = self.hidden.lock() {
+            if hidden.remove(&normalize(path)) {
+                drop(hidden);
+                self.persist_hidden();
+            }
         }
     }
 
@@ -209,6 +267,9 @@ impl Library {
                 if !path.is_file() || !is_markdown(&path) {
                     continue;
                 }
+                if self.is_hidden(&path) {
+                    continue;
+                }
                 let normalized = normalize(&path);
                 seen.insert(normalized);
                 entries.push(info_for(&path));
@@ -218,7 +279,7 @@ impl Library {
         // 从系统打开过的外部文件也留在列表里。
         if let Ok(allowed) = self.allowed.lock() {
             for path in allowed.iter() {
-                if seen.contains(path) || !path.is_file() {
+                if seen.contains(path) || !path.is_file() || self.is_hidden(path) {
                     continue;
                 }
                 entries.push(info_for(path));
@@ -239,6 +300,7 @@ impl Library {
         }
         let content = read_document(&path).map_err(|error| format!("无法读取文件：{error}"))?;
         self.allow(&path);
+        self.reveal_in_list(&path);
         Ok((info_for(&path), content))
     }
 
@@ -286,6 +348,7 @@ impl Library {
             .map_err(|error| format!("无法创建笔记目录：{error}"))?;
         std::fs::write(&candidate, "").map_err(|error| format!("无法创建文件：{error}"))?;
         self.allow(&candidate);
+        self.reveal_in_list(&candidate);
         Ok(info_for(&candidate))
     }
 
@@ -333,9 +396,16 @@ impl Library {
 
         self.disallow(&old_path);
         self.allow(&target);
+        if let Ok(mut hidden) = self.hidden.lock() {
+            if hidden.remove(&normalize(&old_path)) {
+                drop(hidden);
+                self.persist_hidden();
+            }
+        }
         Ok(info_for(&target))
     }
 
+    #[allow(dead_code)]
     pub fn delete(&self, raw: &str) -> Result<(), String> {
         let path = self.require_allowed(raw)?;
         if path.is_file() {

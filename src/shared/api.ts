@@ -38,7 +38,8 @@ export interface WorkbenchApi {
     save(path: string, content: string): Promise<DocumentInfo>
     create(name: string): Promise<DocumentInfo>
     rename(path: string, name: string): Promise<DocumentInfo>
-    remove(path: string): Promise<void>
+    /** 只从列表移除，不动磁盘文件。 */
+    hide(path: string): Promise<void>
     reveal(path: string): Promise<OpenResult>
     /** 打开笔记库文件夹。 */
     openLibrary(): Promise<OpenResult>

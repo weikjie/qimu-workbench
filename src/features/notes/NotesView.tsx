@@ -13,7 +13,7 @@ import {
   PanelLeftOpen,
   PencilLine,
   Plus,
-  Trash2
+  EyeOff
 } from 'lucide-react'
 import { createDocumentAssetUrl, createImageMarkdown } from '@shared/assets'
 import type { DocumentInfo } from '@shared/types'
@@ -91,7 +91,7 @@ export function NotesView(): React.JSX.Element {
     open,
     create,
     rename,
-    remove,
+    hide,
     reveal,
     updateContent,
     saveNow,
@@ -379,8 +379,8 @@ export function NotesView(): React.JSX.Element {
     if (!deleteTarget) return
     const target = deleteTarget
     setDeleteTarget(null)
-    await remove(target.path)
-    notify('文件已删除', 'success')
+    await hide(target.path)
+    notify('已从列表移除，文件仍在磁盘上', 'success')
   }
 
   const activeStem = activeDocument ? documentStem(activeDocument) : ''
@@ -391,8 +391,8 @@ export function NotesView(): React.JSX.Element {
         <div className="notes-empty-screen">
           <EmptyState
             icon={<FileText size={25} strokeWidth={1.65} />}
-            title="还没有 Markdown 文件"
-            description="新建一页空白文档开始书写，或用系统里的 Markdown 文件打开它。每个文档都是磁盘上一个真实的 .md 文件。"
+            title="列表里还没有文件"
+            description="新建一页空白文档开始书写，或用系统里的 Markdown 文件打开它。列表只是视图，文件始终在磁盘上，从文件夹里打开就会回到列表。"
             action={
               <Button variant="soft" icon={<Plus size={15} />} onClick={() => void handleCreate()}>
                 新建第一篇文档
@@ -555,8 +555,8 @@ export function NotesView(): React.JSX.Element {
                       onClick={() => void reveal(activeDocument.path)}
                     />
                     <IconButton
-                      label="删除这篇文档"
-                      icon={<Trash2 size={15} />}
+                      label="从列表中移除"
+                      icon={<EyeOff size={15} />}
                       variant="danger"
                       onClick={() => setDeleteTarget(activeDocument)}
                     />
@@ -653,10 +653,10 @@ export function NotesView(): React.JSX.Element {
 
       <ConfirmDialog
         open={deleteTarget !== null}
-        title="删除这个文件？"
+        title="从列表中移除？"
         description={
           deleteTarget
-            ? `「${documentStem(deleteTarget)}」和它的图片目录都会从磁盘删除，这个操作无法撤销。`
+            ? `「${documentStem(deleteTarget)}」只会从左侧列表消失，磁盘上的 .md 和图片目录都会保留；以后从笔记库文件夹再打开就会回到列表。`
             : ''
         }
         onConfirm={() => void confirmDelete()}

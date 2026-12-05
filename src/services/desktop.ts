@@ -70,8 +70,9 @@ export const desktop = {
   renameDocument(path: string, name: string): Promise<DocumentInfo> {
     return bridge().documents.rename(path, name)
   },
-  deleteDocument(path: string): Promise<void> {
-    return bridge().documents.remove(path)
+  /** 只把文档从侧栏列表移除，磁盘文件保持不动。 */
+  hideDocument(path: string): Promise<void> {
+    return bridge().documents.hide(path)
   },
   revealDocument(path: string): Promise<OpenResult> {
     return bridge().documents.reveal(path)
