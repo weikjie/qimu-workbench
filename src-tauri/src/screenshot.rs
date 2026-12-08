@@ -212,6 +212,9 @@ fn start_inner(app: &AppHandle) -> OpenResult {
         Err(error) => return OpenResult::fail(format!("无法打开截图窗口：{error}")),
     };
 
+    // 全屏浮层如果带上系统窗口过渡动画，会先「从小放大」再铺满屏幕；截屏要瞬时出现。
+    disable_dwm_transitions(&overlay);
+
     // 先按逻辑坐标粗放，再用客户区真实原点精确对齐（消掉不可见边框与 DPI 取整）。
     let _ = overlay.set_position(tauri::LogicalPosition::new(info.bounds.x, info.bounds.y));
     let _ = overlay.set_size(tauri::LogicalSize::new(info.width, info.height));
@@ -628,6 +631,8 @@ fn open_pin(
         }
     };
 
+    disable_dwm_transitions(&window);
+
     if let Ok(mut pins) = app.state::<ScreenshotState>().pins.lock() {
         pins.insert(
             pin_id.clone(),
@@ -889,6 +894,35 @@ fn monitor_target_at((x, y): (i32, i32)) -> Result<MonitorTarget, String> {
 #[cfg(not(windows))]
 fn monitor_target_at(_point: (i32, i32)) -> Result<MonitorTarget, String> {
     Err("当前平台暂不支持截图。".to_string())
+}
+
+/// Windows 会给新显示的窗口加 DWM 过渡动画（全屏浮层表现为从小放大 + 淡入）。
+/// 截图浮层和贴图都要「瞬间出现」，所以按窗口关掉这层过渡。
+fn disable_dwm_transitions(window: &tauri::WebviewWindow) {
+    #[cfg(windows)]
+    {
+        use windows::core::BOOL;
+        use windows::Win32::Graphics::Dwm::{
+            DwmSetWindowAttribute, DWMWA_TRANSITIONS_FORCEDISABLED,
+        };
+
+        let Ok(hwnd) = window.hwnd() else {
+            return;
+        };
+        let disabled = BOOL(1);
+        unsafe {
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_TRANSITIONS_FORCEDISABLED,
+                &disabled as *const BOOL as *const std::ffi::c_void,
+                std::mem::size_of::<BOOL>() as u32,
+            );
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = window;
+    }
 }
 
 /// 无边框窗口在 Windows 上仍带不可见的 resize 边框（实测左侧 8px、底部 8px），

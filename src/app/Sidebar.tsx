@@ -16,9 +16,10 @@ const NAV_ITEMS = [
 interface SidebarProps {
   active: SectionId
   onNavigate: (section: SectionId) => void
+  collapsed: boolean
 }
 
-export function Sidebar({ active, onNavigate }: SidebarProps): React.JSX.Element {
+export function Sidebar({ active, onNavigate, collapsed }: SidebarProps): React.JSX.Element {
   const { data } = useWorkspace()
   const { documents } = useDocuments()
   const { theme } = useTheme()
@@ -32,55 +33,59 @@ export function Sidebar({ active, onNavigate }: SidebarProps): React.JSX.Element
   }
 
   return (
-    <aside className="sidebar">
-      <div className="sidebar__brand drag-region">
-        <BrandMark />
-        <div className="sidebar__brand-copy">
-          <span className="sidebar__brand-name">栖木</span>
-          <span className="sidebar__brand-sub">WORKBENCH</span>
-        </div>
-      </div>
-
-      <nav className="sidebar__nav" aria-label="主导航">
-        <span className="sidebar__nav-label">空间</span>
-        {NAV_ITEMS.map((item) => {
-          const Icon = item.icon
-          const badge = count(item.id)
-          return (
-            <button
-              key={item.id}
-              type="button"
-              data-section={item.id}
-              className={cn('nav-item', active === item.id && 'is-active')}
-              aria-current={active === item.id ? 'page' : undefined}
-              onClick={() => onNavigate(item.id)}
-            >
-              <span className="nav-item__icon">
-                <Icon size={17} strokeWidth={1.8} />
-              </span>
-              <span className="nav-item__label">{item.label}</span>
-              {badge !== null && badge > 0 ? <span className="nav-item__badge">{badge}</span> : null}
-            </button>
-          )
-        })}
-      </nav>
-
-      <div className="sidebar__spacer" />
-
-      <div className="sidebar__footer">
-        <div className="local-card">
-          <span className="local-card__pulse" aria-hidden="true" />
-          <div>
-            <strong>本地优先</strong>
-            <span>所有内容只保存在这台设备</span>
+    <aside className="sidebar" aria-hidden={collapsed}>
+      <div className="sidebar__inner">
+        <div className="sidebar__brand drag-region">
+          <BrandMark />
+          <div className="sidebar__brand-copy">
+            <span className="sidebar__brand-name">栖木</span>
+            <span className="sidebar__brand-sub">WORKBENCH</span>
           </div>
         </div>
-        <div className="sidebar__meta">
-          <span className="sidebar__theme">
-            <span className="sidebar__theme-swatch" aria-hidden="true" />
-            {theme.label}
-          </span>
-          <span>v{__APP_VERSION__}</span>
+
+        <nav className="sidebar__nav" aria-label="主导航">
+          <span className="sidebar__nav-label">空间</span>
+          {NAV_ITEMS.map((item) => {
+            const Icon = item.icon
+            const badge = count(item.id)
+            return (
+              <button
+                key={item.id}
+                type="button"
+                data-section={item.id}
+                className={cn('nav-item', active === item.id && 'is-active')}
+                aria-current={active === item.id ? 'page' : undefined}
+                onClick={() => onNavigate(item.id)}
+              >
+                <span className="nav-item__icon">
+                  <Icon size={17} strokeWidth={1.8} />
+                </span>
+                <span className="nav-item__label">{item.label}</span>
+                {badge !== null && badge > 0 ? (
+                  <span className="nav-item__badge">{badge}</span>
+                ) : null}
+              </button>
+            )
+          })}
+        </nav>
+
+        <div className="sidebar__spacer" />
+
+        <div className="sidebar__footer">
+          <div className="local-card">
+            <span className="local-card__pulse" aria-hidden="true" />
+            <div>
+              <strong>本地优先</strong>
+              <span>所有内容只保存在这台设备</span>
+            </div>
+          </div>
+          <div className="sidebar__meta">
+            <span className="sidebar__theme">
+              <span className="sidebar__theme-swatch" aria-hidden="true" />
+              {theme.label}
+            </span>
+            <span>v{__APP_VERSION__}</span>
+          </div>
         </div>
       </div>
     </aside>

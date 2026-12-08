@@ -537,6 +537,74 @@
   opacity: 0.35;
 }
 
+.md-table {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.md-table .md-tool.is-active {
+  color: var(--color-ink);
+  background: var(--color-surface-muted);
+}
+
+.md-table__popover {
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 0;
+  z-index: 40;
+  padding: 9px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-card);
+  animation: md-table-in 120ms var(--ease-out) both;
+}
+
+.md-table__caption {
+  display: block;
+  padding: 2px 4px 7px;
+  color: var(--color-muted);
+  font-size: 10.5px;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.md-table__grid {
+  display: grid;
+  grid-template-columns: repeat(5, 18px);
+  gap: 3px;
+}
+
+.md-table__cell {
+  width: 18px;
+  height: 18px;
+  border: 1px solid var(--color-border);
+  border-radius: 3px;
+  background: var(--color-surface-soft);
+  cursor: pointer;
+  transition:
+    background 110ms var(--ease-out),
+    border-color 110ms var(--ease-out);
+}
+
+.md-table__cell:hover,
+.md-table__cell.is-active {
+  border-color: var(--color-accent);
+  background: var(--color-accent-soft);
+}
+
+@keyframes md-table-in {
+  from {
+    opacity: 0;
+    transform: translateY(-3px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
 .note-editor__toolbar .segmented__item {
   font-size: 9.5px;
 }
@@ -552,8 +620,8 @@
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
 }
 
-.note-surface--edit,
-.note-surface--preview {
+.note-surface--default,
+.note-surface--source {
   grid-template-columns: minmax(0, 1fr);
 }
 
@@ -588,7 +656,7 @@
   padding: 22px clamp(22px, 2.5vw, 38px) 56px;
 }
 
-.note-surface--edit .note-textarea {
+.note-surface--source .note-textarea {
   padding: 30px clamp(32px, 5vw, 88px) 72px;
   font-size: 13.5px;
 }
@@ -609,10 +677,61 @@
   padding: 22px clamp(22px, 2.5vw, 40px) 56px;
 }
 
-.note-surface--preview .preview-pane .markdown-body {
+/* 「默认」模式的所见即所得编辑区 ---------------------------------------- */
+
+.visual-editor-pane {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  background: var(--color-surface);
+}
+
+.visual-editor {
+  position: relative;
+  width: 100%;
   max-width: 1120px;
+  min-height: 100%;
   margin: 0 auto;
-  padding: 34px clamp(32px, 5vw, 88px) 72px;
+  padding: 34px clamp(32px, 5vw, 88px) 104px;
+  outline: none;
+  cursor: text;
+}
+
+.visual-editor:focus {
+  outline: none;
+}
+
+.visual-editor > :first-child {
+  margin-top: 0 !important;
+}
+
+.visual-editor > :last-child {
+  margin-bottom: 0 !important;
+}
+
+.visual-editor input[type="checkbox"] {
+  margin-right: 6px;
+  accent-color: var(--color-accent);
+  cursor: pointer;
+  vertical-align: -1px;
+}
+
+.visual-editor a {
+  cursor: text;
+}
+
+.visual-editor__placeholder {
+  position: absolute;
+  top: 34px;
+  left: 50%;
+  width: min(100%, 1120px);
+  padding: 0 clamp(32px, 5vw, 88px);
+  color: var(--color-faint);
+  font-size: 13.5px;
+  line-height: 1.9;
+  transform: translateX(-50%);
+  pointer-events: none;
 }
 
 .preview-empty {
@@ -984,12 +1103,53 @@
   padding: 4px 4px 8px;
 }
 
+.note-outline__row {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+  border-radius: var(--radius-xs);
+  transition: background var(--transition-fast);
+}
+
+.note-outline__row:hover {
+  background: var(--color-surface-hover);
+}
+
+.note-outline__chevron {
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 20px;
+  height: 26px;
+  border-radius: var(--radius-xs);
+  color: var(--color-faint);
+}
+
+.note-outline__chevron svg {
+  transition: transform 150ms var(--ease-out);
+}
+
+.note-outline__chevron.is-open svg {
+  transform: rotate(90deg);
+}
+
+.note-outline__chevron:hover {
+  color: var(--color-ink);
+  background: var(--color-surface-muted);
+}
+
+.note-outline__chevron-spacer {
+  flex: 0 0 auto;
+  width: 20px;
+}
+
 .note-outline__item {
   display: flex;
   align-items: center;
-  gap: 3px;
-  width: 100%;
-  padding: 6px 10px;
+  flex: 1;
+  min-width: 0;
+  padding: 6px 8px 6px 2px;
   border-radius: var(--radius-xs);
   color: var(--color-ink-soft);
   font-size: 12.5px;
@@ -1007,13 +1167,7 @@
 }
 
 .note-outline__item:hover {
-  background: var(--color-surface-hover);
   color: var(--color-ink);
-}
-
-.note-outline__bullet {
-  flex: 0 0 auto;
-  opacity: 0.32;
 }
 
 .note-outline__empty {

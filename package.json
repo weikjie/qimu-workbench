@@ -1,7 +1,7 @@
 {
   "name": "qimu-workbench",
   "private": true,
-  "version": "0.4.1",
+  "version": "0.4.2",
   "type": "module",
   "description": "栖木工作台 — 安静、本地优先的桌面效率空间",
   "scripts": {

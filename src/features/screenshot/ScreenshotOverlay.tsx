@@ -28,15 +28,20 @@ import {
   createShapeDraft,
   createTextAnnotation,
   drawAnnotations,
+  findTextAnnotationAt,
   isMeaningfulDraft,
   measureTextWidth,
   normalizeRect,
   renderSelectionCanvas,
   TEXT_FONT_FAMILY,
   TEXT_LINE_HEIGHT,
+  textAnnotationBox,
+  textCursorHeight,
+  textIBeamCursor,
   withDraftEnd,
   type Annotation,
-  type ShapeTool
+  type ShapeTool,
+  type TextCursorTone
 } from './annotation'
 
 const TOOL_KEYS: Record<string, ScreenshotTool> = {
@@ -74,6 +79,13 @@ type DragState =
       handle: ResizeHandle
       start: ScreenshotPoint
       startSelection: ScreenshotRect
+    }
+  | {
+      kind: 'moveText'
+      pointerId: number
+      id: string
+      start: ScreenshotPoint
+      origin: ScreenshotPoint
     }
 
 interface TextEditorState {
@@ -209,6 +221,8 @@ export function ScreenshotOverlay({
   const textSessionRef = useRef(0)
   const readySentRef = useRef(false)
   const screenImageRef = useRef<HTMLImageElement | null>(null)
+  const toneCanvasRef = useRef<HTMLCanvasElement | null>(null)
+  const toneSampleRef = useRef({ x: -99999, y: -99999, at: 0 })
 
   const [context, setContext] = useState<ScreenshotOverlayContext | null>(null)
   const [image, setImage] = useState<HTMLImageElement | null>(null)
@@ -229,6 +243,8 @@ export function ScreenshotOverlay({
   const [actionError, setActionError] = useState<string | null>(null)
   const [toolbarPos, setToolbarPos] = useState<{ left: number; top: number } | null>(null)
   const [cursor, setCursor] = useState<ScreenshotPoint | null>(null)
+  const [hoverText, setHoverText] = useState(false)
+  const [cursorTone, setCursorTone] = useState<TextCursorTone>('dark')
 
   const valid = Boolean(sessionId) && Number.isFinite(displayId)
 
@@ -319,6 +335,70 @@ export function ScreenshotOverlay({
     setDraft(next)
   }, [])
 
+  /** 采样指针下面的画面亮度，让工字钢在浅色背景上用深色、深色背景上用浅色。 */
+  const updateCursorTone = useCallback(
+    (point: ScreenshotPoint): void => {
+      if (!image) return
+      const now = performance.now()
+      const last = toneSampleRef.current
+      if (Math.hypot(point.x - last.x, point.y - last.y) < 6 && now - last.at < 150) return
+      toneSampleRef.current = { x: point.x, y: point.y, at: now }
+
+      let canvas = toneCanvasRef.current
+      if (!canvas) {
+        canvas = document.createElement('canvas')
+        canvas.width = 1
+        canvas.height = 1
+        toneCanvasRef.current = canvas
+      }
+      const context = canvas.getContext('2d', { willReadFrequently: true })
+      if (!context) return
+
+      const scaleX = image.naturalWidth / Math.max(1, viewport.width)
+      const scaleY = image.naturalHeight / Math.max(1, viewport.height)
+      const size = 6
+      const sx = clamp((point.x - size / 2) * scaleX, 0, Math.max(0, image.naturalWidth - 1))
+      const sy = clamp((point.y - size / 2) * scaleY, 0, Math.max(0, image.naturalHeight - 1))
+      const sw = Math.max(1, Math.min(image.naturalWidth - sx, size * scaleX))
+      const sh = Math.max(1, Math.min(image.naturalHeight - sy, size * scaleY))
+      try {
+        context.clearRect(0, 0, 1, 1)
+        context.drawImage(image, sx, sy, sw, sh, 0, 0, 1, 1)
+        const [red, green, blue] = context.getImageData(0, 0, 1, 1).data
+        const luminance = 0.2126 * red + 0.7152 * green + 0.0722 * blue
+        const next: TextCursorTone = luminance < 132 ? 'light' : 'dark'
+        setCursorTone((current) => (current === next ? current : next))
+      } catch {
+        // 画布不可读时保留当前颜色。
+      }
+    },
+    [image, viewport.height, viewport.width]
+  )
+
+  const moveTextAnnotation = useCallback(
+    (id: string, origin: ScreenshotPoint, offset: ScreenshotPoint) => {
+      if (!selection) return
+      const target = annotationsRef.current.find((annotation) => annotation.id === id)
+      if (!target || target.type !== 'text') return
+      const box = textAnnotationBox(target)
+      const minX = selection.x + 2
+      const minY = selection.y + 2
+      const maxX = Math.max(minX, selection.x + selection.width - box.width - 2)
+      const maxY = Math.max(minY, selection.y + selection.height - box.height - 2)
+      const point = {
+        x: clamp(origin.x + offset.x, minX, maxX),
+        y: clamp(origin.y + offset.y, minY, maxY)
+      }
+      const next = annotationsRef.current.map((annotation) =>
+        annotation.id === id && annotation.type === 'text'
+          ? { ...annotation, point }
+          : annotation
+      )
+      updateAnnotations(next)
+    },
+    [selection, updateAnnotations]
+  )
+
   const undo = useCallback(() => {
     const current = annotationsRef.current
     if (current.length === 0 || busy) return
@@ -359,7 +439,13 @@ export function ScreenshotOverlay({
       const right = selection.x + selection.width
       const bottom = selection.y + selection.height
       const left = clamp(point.x, selection.x + 2, Math.max(selection.x + 2, right - 40))
-      const top = clamp(point.y, selection.y + 2, Math.max(selection.y + 2, bottom - 24))
+      // 工字钢光标以中心为热点：把文本框原点放在光标顶部，而不是指针所在的中部。
+      const halfCursor = textCursorHeight(fontSize) / 2
+      const top = clamp(
+        point.y - halfCursor,
+        selection.y + 2,
+        Math.max(selection.y + 2, bottom - 24)
+      )
       textSessionRef.current += 1
       const next: TextEditorState = {
         id: textSessionRef.current,
@@ -378,6 +464,7 @@ export function ScreenshotOverlay({
     (nextTool: ScreenshotTool) => {
       commitText()
       setTool(nextTool)
+      setHoverText(false)
       setActionError(null)
     },
     [commitText]
@@ -467,6 +554,23 @@ export function ScreenshotOverlay({
       if (!pointInRect(point, selection)) return
 
       if (tool === 'text') {
+        // 点中已有的文字就拖动它；点空白处才新建文本。
+        const existing = findTextAnnotationAt(annotationsRef.current, point)
+        if (existing) {
+          dragRef.current = {
+            kind: 'moveText',
+            pointerId: event.pointerId,
+            id: existing.id,
+            start: point,
+            origin: { ...existing.point }
+          }
+          try {
+            event.currentTarget.setPointerCapture(event.pointerId)
+          } catch {
+            // Pointer capture is best-effort.
+          }
+          return
+        }
         startText(point)
         return
       }
@@ -510,7 +614,14 @@ export function ScreenshotOverlay({
     (event: React.PointerEvent<HTMLDivElement>) => {
       const drag = dragRef.current
       if (!drag || drag.pointerId !== event.pointerId) {
-        if (phase === 'select') setCursor(pointFromEvent(event))
+        if (phase === 'select') {
+          setCursor(pointFromEvent(event))
+        } else if (phase === 'annotate' && tool === 'text') {
+          const point = pointFromEvent(event)
+          updateCursorTone(point)
+          const overText = findTextAnnotationAt(annotationsRef.current, point) !== null
+          setHoverText((current) => (current === overText ? current : overText))
+        }
         return
       }
       const point = pointFromEvent(event)
@@ -527,20 +638,29 @@ export function ScreenshotOverlay({
         return
       }
 
+      if (drag.kind === 'moveText') {
+        moveTextAnnotation(drag.id, drag.origin, {
+          x: point.x - drag.start.x,
+          y: point.y - drag.start.y
+        })
+        return
+      }
+
       const current = draftRef.current
       if (!current) return
       const next = withDraftEnd(current, point)
       draftRef.current = next
       setDraft(next)
     },
-    [phase, pointFromEvent, viewport]
+    [moveTextAnnotation, phase, pointFromEvent, tool, updateCursorTone, viewport]
   )
 
   const handlePointerEnter = useCallback(
     (event: React.PointerEvent<HTMLDivElement>) => {
       if (phase === 'select' && !dragRef.current) setCursor(pointFromEvent(event))
+      else if (phase === 'annotate' && tool === 'text') updateCursorTone(pointFromEvent(event))
     },
-    [phase, pointFromEvent]
+    [phase, pointFromEvent, tool, updateCursorTone]
   )
 
   const beginResize = useCallback(
@@ -597,6 +717,18 @@ export function ScreenshotOverlay({
 
       if (drag.kind === 'resize') {
         if (canceled) setSelection({ ...drag.startSelection })
+        return
+      }
+
+      if (drag.kind === 'moveText') {
+        if (canceled) {
+          const restored = annotationsRef.current.map((annotation) =>
+            annotation.id === drag.id && annotation.type === 'text'
+              ? { ...annotation, point: { ...drag.origin } }
+              : annotation
+          )
+          updateAnnotations(restored)
+        }
         return
       }
 
@@ -774,6 +906,12 @@ export function ScreenshotOverlay({
 
   const dimStyles = useMemo(() => dimRects(selection, viewport), [selection, viewport])
 
+  // 文字工具有自己的工字钢光标，尺寸跟着字号；悬停在已有文本上时换成移动手势。
+  const textToolCursor = useMemo(() => {
+    if (phase !== 'annotate' || tool !== 'text') return null
+    return textIBeamCursor(fontSize, cursorTone)
+  }, [cursorTone, fontSize, phase, tool])
+
   if (loadError) {
     return (
       <div className="shot-fatal">
@@ -857,12 +995,17 @@ export function ScreenshotOverlay({
         'shot-root',
         phase === 'select' && 'is-selecting',
         phase === 'annotate' && 'is-annotating',
-        phase === 'annotate' && tool === 'text' && 'is-text-tool'
+        phase === 'annotate' && tool === 'text' && 'is-text-tool',
+        hoverText && 'is-over-text'
       )}
+      style={textToolCursor ? { cursor: hoverText ? 'move' : textToolCursor } : undefined}
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerEnter={handlePointerEnter}
-      onPointerLeave={() => setCursor(null)}
+      onPointerLeave={() => {
+        setCursor(null)
+        setHoverText(false)
+      }}
       onPointerUp={(event) => finishPointer(event, false)}
       onPointerCancel={(event) => finishPointer(event, true)}
       onContextMenu={(event) => event.preventDefault()}

@@ -1,6 +1,6 @@
 [package]
 name = "qimu-workbench"
-version = "0.4.1"
+version = "0.4.2"
 description = "栖木工作台 — 安静、本地优先的桌面效率空间"
 authors = ["Workbench"]
 license = "Apache-2.0"
@@ -48,6 +48,7 @@ features = [
   "Win32_Foundation",
   "Win32_Graphics_Direct3D",
   "Win32_Graphics_Direct3D11",
+  "Win32_Graphics_Dwm",
   "Win32_Graphics_Dxgi",
   "Win32_Graphics_Dxgi_Common",
   "Win32_Graphics_Gdi",

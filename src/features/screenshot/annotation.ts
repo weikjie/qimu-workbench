@@ -222,6 +222,74 @@ export function measureTextWidth(text: string, fontSize: number): number {
   return Math.max(...lines.map((line) => textMeasureContext!.measureText(line || ' ').width))
 }
 
+/** I-beam cursor height follows the annotation font size, so its top edge and
+ * the text box origin can line up exactly. */
+export function textCursorHeight(fontSize: number): number {
+  const height = Math.round(fontSize * TEXT_LINE_HEIGHT)
+  return Math.max(16, height + (height % 2))
+}
+
+/**
+ * Custom I-beam cursor. A fixed system cursor cannot tell us where its top is,
+ * so the screenshot tool draws its own and uses `textCursorHeight` as the
+ * hotspot offset when placing the text box.
+ */
+export type TextCursorTone = 'dark' | 'light'
+
+/**
+ * Solid I-beam cursor. Unlike the crosshair cursor it has no translucent halo:
+ * its color follows the sampled backdrop (dark line on light content, light
+ * line on dark content), so it never borrows the crosshair's green outline.
+ * The stem meets the serifs at their exact midpoint and stops at their inner
+ * edges instead of drawing through them.
+ */
+export function textIBeamCursor(fontSize: number, tone: TextCursorTone = 'dark'): string {
+  const height = textCursorHeight(fontSize)
+  const color = tone === 'dark' ? '#101512' : '#f7faf7'
+  const svg =
+    `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="${height}" ` +
+    `viewBox="0 0 16 ${height}" shape-rendering="crispEdges">` +
+    `<g fill="${color}">` +
+    `<rect x="3" y="0" width="10" height="2"/>` +
+    `<rect x="7" y="2" width="2" height="${height - 4}"/>` +
+    `<rect x="3" y="${height - 2}" width="10" height="2"/>` +
+    `</g>` +
+    `</svg>`
+  return `url("data:image/svg+xml;base64,${btoa(svg)}") 8 ${Math.round(height / 2)}, text`
+}
+
+/** 文本标注在画布上的实际包围盒（与绘制、行内输入框的度量保持一致）。 */
+export function textAnnotationBox(annotation: TextAnnotation): ScreenshotRect {
+  const lines = annotation.text.split('\n')
+  const width =
+    Math.max(...lines.map((line) => measureTextWidth(line || ' ', annotation.fontSize))) +
+    TEXT_INPUT_INSET_X * 2
+  const height =
+    Math.max(1, lines.length) * annotation.fontSize * TEXT_LINE_HEIGHT + TEXT_INPUT_INSET_Y * 2
+  return { x: annotation.point.x, y: annotation.point.y, width, height }
+}
+
+/** 找到指针下的文本标注，后添加的（画在上面的）优先。 */
+export function findTextAnnotationAt(
+  annotations: readonly Annotation[],
+  point: ScreenshotPoint
+): TextAnnotation | null {
+  for (let index = annotations.length - 1; index >= 0; index -= 1) {
+    const annotation = annotations[index]
+    if (!annotation || annotation.type !== 'text') continue
+    const box = textAnnotationBox(annotation)
+    if (
+      point.x >= box.x - 2 &&
+      point.x <= box.x + box.width + 2 &&
+      point.y >= box.y - 2 &&
+      point.y <= box.y + box.height + 2
+    ) {
+      return annotation
+    }
+  }
+  return null
+}
+
 function mosaicScratch(columns: number, rows: number): CanvasRenderingContext2D | null {
   if (!mosaicCanvas) mosaicCanvas = document.createElement('canvas')
   if (mosaicCanvas.width !== columns || mosaicCanvas.height !== rows) {

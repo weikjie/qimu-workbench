@@ -12,6 +12,16 @@ import { BrandMark } from '../components/layout/BrandMark'
 import { useToast } from '../components/ui/Toast'
 import { screenshotBridge } from '../services/desktop'
 
+const SIDEBAR_COLLAPSED_KEY = 'qimu.sidebar.collapsed'
+
+function readSidebarCollapsed(): boolean {
+  try {
+    return window.localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === 'true'
+  } catch {
+    return false
+  }
+}
+
 function AppLoading(): React.JSX.Element {
   return (
     <div className="app-loading">
@@ -26,6 +36,7 @@ function AppLoading(): React.JSX.Element {
 
 export function App(): React.JSX.Element {
   const [active, setActive] = useState<SectionId>('overview')
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(readSidebarCollapsed)
   const { ready, saveState, loadError } = useWorkspace()
   const { activePath, saveState: documentSaveState, focusTick } = useDocuments()
   const { notify } = useToast()
@@ -70,13 +81,25 @@ export function App(): React.JSX.Element {
 
   if (!ready) return <AppLoading />
 
+  function toggleSidebar(): void {
+    const next = !sidebarCollapsed
+    setSidebarCollapsed(next)
+    try {
+      window.localStorage.setItem(SIDEBAR_COLLAPSED_KEY, String(next))
+    } catch {
+      // 存储不可用时只影响记忆，不影响折叠本身。
+    }
+  }
+
   return (
-    <div className="app-shell">
-      <Sidebar active={active} onNavigate={setActive} />
+    <div className={`app-shell${sidebarCollapsed ? ' is-sidebar-collapsed' : ''}`}>
+      <Sidebar active={active} onNavigate={setActive} collapsed={sidebarCollapsed} />
       <div className="app-main">
         <TopBar
           section={active}
           saveState={active === 'notes' && activePath ? documentSaveState : saveState}
+          sidebarCollapsed={sidebarCollapsed}
+          onToggleSidebar={toggleSidebar}
         />
         <main
           className={

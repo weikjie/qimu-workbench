@@ -2,6 +2,7 @@ import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Check,
   ChevronRight,
+  Code2,
   Columns2,
   Eye,
   FileDown,
@@ -26,16 +27,20 @@ import { Segmented, type SegmentedOption } from '../../components/ui/Segmented'
 import { useToast } from '../../components/ui/Toast'
 import { countCharacters, formatRelativeTime } from '../../lib/format'
 import { renderMarkdown } from '../../lib/markdown'
-import { parseOutline } from '../../lib/outline'
+import { buildOutlineTree, parseOutline, type OutlineNode } from '../../lib/outline'
 import { desktop } from '../../services/desktop'
 import { MarkdownToolbar } from './MarkdownToolbar'
+import { VisualEditor } from './VisualEditor'
+import { VisualToolbar } from './VisualToolbar'
+import type { VisualEditorApi } from './visual-editor'
 import './notes.css'
 
-type EditorMode = 'edit' | 'split' | 'preview'
+type EditorMode = 'default' | 'source' | 'split'
 type RailMode = 'files' | 'outline'
 
 const RAIL_MODE_KEY = 'qimu.notes.railMode'
 const RAIL_COLLAPSED_KEY = 'qimu.notes.railCollapsed'
+const EDITOR_MODE_KEY = 'qimu.notes.editorMode'
 
 function readRailMode(): RailMode {
   try {
@@ -53,10 +58,19 @@ function readRailPreference(): boolean {
   }
 }
 
+function readEditorMode(): EditorMode {
+  try {
+    const stored = window.localStorage.getItem(EDITOR_MODE_KEY)
+    return stored === 'source' || stored === 'split' ? stored : 'default'
+  } catch {
+    return 'default'
+  }
+}
+
 const MODE_OPTIONS: ReadonlyArray<SegmentedOption<EditorMode>> = [
-  { value: 'edit', label: '编辑', icon: <PencilLine size={13} /> },
-  { value: 'split', label: '双栏', icon: <Columns2 size={13} /> },
-  { value: 'preview', label: '预览', icon: <Eye size={13} /> }
+  { value: 'default', label: '默认', icon: <PencilLine size={13} /> },
+  { value: 'source', label: '源码', icon: <Code2 size={13} /> },
+  { value: 'split', label: '双栏', icon: <Columns2 size={13} /> }
 ]
 
 const CLIPBOARD_IMAGE_NAME = /\.(?:png|jpe?g|gif|webp|bmp|avif|ico)$/i
@@ -80,6 +94,63 @@ function documentStem(document: DocumentInfo): string {
   return document.name.replace(/\.(?:md|markdown)$/i, '')
 }
 
+interface OutlineRowsOptions {
+  pathKey: string
+  collapsed: Readonly<Record<string, boolean>>
+  onToggle: (node: OutlineNode) => void
+  onJump: (line: number) => void
+}
+
+function outlineCollapseKey(pathKey: string, node: OutlineNode): string {
+  return `${pathKey}::${node.key}`
+}
+
+function renderOutlineRows(
+  nodes: OutlineNode[],
+  depth: number,
+  options: OutlineRowsOptions
+): React.JSX.Element[] {
+  const rows: React.JSX.Element[] = []
+  for (const node of nodes) {
+    const hasChildren = node.children.length > 0
+    const collapsed =
+      hasChildren && Boolean(options.collapsed[outlineCollapseKey(options.pathKey, node)])
+    rows.push(
+      <div
+        className="note-outline__row"
+        key={node.key}
+        style={{ paddingLeft: 6 + depth * 14 }}
+      >
+        {hasChildren ? (
+          <button
+            type="button"
+            className={`note-outline__chevron${collapsed ? '' : ' is-open'}`}
+            aria-label={collapsed ? '展开子标题' : '收起子标题'}
+            aria-expanded={!collapsed}
+            onClick={() => options.onToggle(node)}
+          >
+            <ChevronRight size={12} />
+          </button>
+        ) : (
+          <span className="note-outline__chevron-spacer" aria-hidden="true" />
+        )}
+        <button
+          type="button"
+          className="note-outline__item"
+          title={node.text}
+          onClick={() => options.onJump(node.line)}
+        >
+          <span>{node.text}</span>
+        </button>
+      </div>
+    )
+    if (hasChildren && !collapsed) {
+      rows.push(...renderOutlineRows(node.children, depth + 1, options))
+    }
+  }
+  return rows
+}
+
 export function NotesView(): React.JSX.Element {
   const {
     documents,
@@ -99,14 +170,18 @@ export function NotesView(): React.JSX.Element {
   } = useDocuments()
   const { notify } = useToast()
 
-  const [mode, setMode] = useState<EditorMode>('split')
+  const [mode, setMode] = useState<EditorMode>(readEditorMode)
   const [railMode, setRailMode] = useState<RailMode>(readRailMode)
   const [railCollapsed, setRailCollapsed] = useState(readRailPreference)
+  const [collapsedOutline, setCollapsedOutline] = useState<Record<string, boolean>>({})
   const [deleteTarget, setDeleteTarget] = useState<DocumentInfo | null>(null)
   const [busy, setBusy] = useState(false)
 
   const titleRef = useRef<HTMLInputElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
+  const visualEditorRef = useRef<VisualEditorApi | null>(null)
+  const previewRef = useRef<HTMLDivElement | null>(null)
+  const scrollSyncRef = useRef(0)
   const selectionRef = useRef({ start: 0, end: 0 })
   const contentRef = useRef('')
   const activePathRef = useRef<string | null>(null)
@@ -116,13 +191,16 @@ export function NotesView(): React.JSX.Element {
   activePathRef.current = activePath
 
   const outline = useMemo(() => parseOutline(content), [content])
+  const outlineTree = useMemo(() => buildOutlineTree(outline), [outline])
   const deferredContent = useDeferredValue(content)
+  const resolveImageSource = useMemo(
+    () => (source: string) => (activePath ? createDocumentAssetUrl(activePath, source) : null),
+    [activePath]
+  )
   const previewHtml = useMemo(() => {
     if (!activePath) return ''
-    return renderMarkdown(deferredContent, {
-      resolveImageSource: (source) => createDocumentAssetUrl(activePath, source)
-    })
-  }, [deferredContent, activePath])
+    return renderMarkdown(deferredContent, { resolveImageSource })
+  }, [deferredContent, activePath, resolveImageSource])
 
   const characterCount = countCharacters(content)
   const lineCount = content ? content.split('\n').length : 0
@@ -131,6 +209,22 @@ export function NotesView(): React.JSX.Element {
   useEffect(() => {
     selectionRef.current = { start: 0, end: 0 }
   }, [activePath])
+
+  // 切到双栏时把右侧预览对齐到源码当前滚动位置。
+  useEffect(() => {
+    if (mode !== 'split') return
+    let frame = 0
+    let nested = 0
+    frame = window.requestAnimationFrame(() => {
+      nested = window.requestAnimationFrame(() => {
+        syncPaneScroll(textareaRef.current, previewRef.current)
+      })
+    })
+    return () => {
+      window.cancelAnimationFrame(frame)
+      window.cancelAnimationFrame(nested)
+    }
+  }, [mode, activePath])
 
   function setRail(next: RailMode): void {
     setRailMode(next)
@@ -149,6 +243,95 @@ export function NotesView(): React.JSX.Element {
     } catch {
       // 同上。
     }
+  }
+
+  function changeMode(next: EditorMode): void {
+    setMode(next)
+    try {
+      window.localStorage.setItem(EDITOR_MODE_KEY, next)
+    } catch {
+      // 记忆失败不影响切换。
+    }
+  }
+
+  function toggleOutlineNode(node: OutlineNode): void {
+    const key = outlineCollapseKey(activePath ?? '', node)
+    setCollapsedOutline((current) => ({ ...current, [key]: !current[key] }))
+  }
+
+  /** 双栏模式下按滚动比例同步两侧，避免互相触发形成抖动。 */
+  function syncPaneScroll(source: HTMLElement | null, target: HTMLElement | null): void {
+    if (!source || !target) return
+    const now = performance.now()
+    if (now < scrollSyncRef.current) return
+    const sourceRange = source.scrollHeight - source.clientHeight
+    if (sourceRange <= 0) return
+    scrollSyncRef.current = now + 60
+    const ratio = Math.min(1, Math.max(0, source.scrollTop / sourceRange))
+    target.scrollTop = ratio * Math.max(0, target.scrollHeight - target.clientHeight)
+  }
+
+  /** 源码模式下的各级标题快捷键：对光标所在行加/换/去掉 # 前缀。 */
+  function applyHeadingLevel(level: number): void {
+    const textarea = textareaRef.current
+    const start = Math.min(textarea?.selectionStart ?? selectionRef.current.start, content.length)
+    const end = Math.min(textarea?.selectionEnd ?? selectionRef.current.end, content.length)
+    const lineStart = content.lastIndexOf('\n', Math.max(0, start - 1)) + 1
+    const breakIndex = content.indexOf('\n', end)
+    const lineEnd = breakIndex === -1 ? content.length : breakIndex
+    const segment = content.slice(lineStart, lineEnd)
+    const updated = segment
+      .split('\n')
+      .map((line) => {
+        const stripped = line.replace(/^#{1,6}\s+/, '')
+        return level > 0 ? `${'#'.repeat(level)} ${stripped}` : stripped
+      })
+      .join('\n')
+    const next = `${content.slice(0, lineStart)}${updated}${content.slice(lineEnd)}`
+    commitContent(next)
+    const caret = Math.min(lineStart + updated.length, next.length)
+    selectionRef.current = { start: caret, end: caret }
+    window.requestAnimationFrame(() => {
+      const target = textareaRef.current
+      if (!target) return
+      target.focus()
+      target.setSelectionRange(caret, caret)
+    })
+  }
+
+  async function saveImagesForEditor(images: File[]): Promise<string[]> {
+    const target = activePathRef.current
+    if (!target) return []
+    const paths: string[] = []
+    for (const image of images) {
+      try {
+        const data = await image.arrayBuffer()
+        const result = await desktop.saveImage(target, data)
+        if (!result.ok || !result.relativePath) {
+          notify(result.message ?? '图片保存失败。', 'error')
+          continue
+        }
+        paths.push(result.relativePath)
+      } catch (error) {
+        console.error('Unable to save pasted image:', error)
+        notify('图片保存失败，请稍后重试。', 'error')
+      }
+    }
+    if (paths.length > 0 && activePathRef.current !== target) {
+      notify('图片已保存，但当前文档已经切换，未插入正文。', 'info')
+      return []
+    }
+    return paths
+  }
+
+  function openExternalLink(href: string): void {
+    if (!/^https?:\/\//i.test(href)) {
+      notify('暂时只能打开网页链接。', 'info')
+      return
+    }
+    void desktop.openExternal(href).then((result) => {
+      if (!result.ok) notify(result.message ?? '暂时无法打开这个链接。', 'error')
+    })
   }
 
   function commitContent(next: string): void {
@@ -223,6 +406,11 @@ export function NotesView(): React.JSX.Element {
   }
 
   function handleEditorKeyDown(event: React.KeyboardEvent<HTMLTextAreaElement>): void {
+    if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && /^[0-6]$/.test(event.key)) {
+      event.preventDefault()
+      applyHeadingLevel(Number(event.key))
+      return
+    }
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
       event.preventDefault()
       void saveNow()
@@ -309,12 +497,12 @@ export function NotesView(): React.JSX.Element {
 
   /** 大纲点击：把光标移到对应行并滚动过去。 */
   function jumpToLine(line: number): void {
-    const textarea = textareaRef.current
-    if (!textarea || mode === 'preview') {
-      setMode('split')
-      window.requestAnimationFrame(() => jumpToLine(line))
+    if (mode === 'default') {
+      visualEditorRef.current?.jumpToLine(line)
       return
     }
+    const textarea = textareaRef.current
+    if (!textarea) return
     const lines = content.split('\n')
     let offset = 0
     for (let index = 0; index < line && index < lines.length; index += 1) {
@@ -330,7 +518,7 @@ export function NotesView(): React.JSX.Element {
     setBusy(true)
     try {
       await create()
-      setRailMode('files')
+      setRail('files')
     } finally {
       setBusy(false)
     }
@@ -369,10 +557,7 @@ export function NotesView(): React.JSX.Element {
     if (!anchor) return
     event.preventDefault()
     const href = anchor.getAttribute('href')
-    if (!href || !/^https?:\/\//i.test(href)) return
-    void desktop.openExternal(href).then((result) => {
-      if (!result.ok) notify(result.message ?? '暂时无法打开这个链接。', 'error')
-    })
+    if (href) openExternalLink(href)
   }
 
   async function confirmDelete(): Promise<void> {
@@ -466,19 +651,12 @@ export function NotesView(): React.JSX.Element {
                 </>
               ) : outline.length > 0 ? (
                 <div className="note-outline">
-                  {outline.map((item, index) => (
-                    <button
-                      key={`${item.line}-${index}`}
-                      type="button"
-                      className="note-outline__item"
-                      style={{ paddingLeft: 10 + (item.level - 1) * 14 }}
-                      title={item.text}
-                      onClick={() => jumpToLine(item.line)}
-                    >
-                      <ChevronRight size={11} className="note-outline__bullet" />
-                      <span>{item.text}</span>
-                    </button>
-                  ))}
+                  {renderOutlineRows(outlineTree, 0, {
+                    pathKey: activePath ?? '',
+                    collapsed: collapsedOutline,
+                    onToggle: toggleOutlineNode,
+                    onJump: jumpToLine
+                  })}
                 </div>
               ) : (
                 <p className="note-outline__empty">这篇文档还没有标题。</p>
@@ -564,22 +742,34 @@ export function NotesView(): React.JSX.Element {
                 </header>
 
                 <div className="note-editor__toolbar">
-                  <MarkdownToolbar
-                    onWrap={applyWrap}
-                    onPrefix={applyPrefix}
-                    disabled={mode === 'preview'}
-                  />
+                  {mode === 'default' ? (
+                    <VisualToolbar api={visualEditorRef} />
+                  ) : (
+                    <MarkdownToolbar onWrap={applyWrap} onPrefix={applyPrefix} />
+                  )}
                   <Segmented
                     value={mode}
                     options={MODE_OPTIONS}
-                    onChange={setMode}
+                    onChange={changeMode}
                     label="编辑视图"
                     compact
                   />
                 </div>
 
                 <div className={`note-surface note-surface--${mode}`}>
-                  {mode !== 'preview' ? (
+                  {mode === 'default' ? (
+                    <VisualEditor
+                      key={activePath ?? 'none'}
+                      ref={visualEditorRef}
+                      markdown={content}
+                      onChange={commitContent}
+                      resolveImageSource={resolveImageSource}
+                      onPasteImages={saveImagesForEditor}
+                      onOpenLink={openExternalLink}
+                    />
+                  ) : null}
+
+                  {mode === 'source' || mode === 'split' ? (
                     <div className="editor-pane">
                       <textarea
                         ref={textareaRef}
@@ -599,12 +789,22 @@ export function NotesView(): React.JSX.Element {
                           rememberSelection()
                         }}
                         onKeyDown={handleEditorKeyDown}
+                        onScroll={(event) => {
+                          if (mode === 'split') {
+                            syncPaneScroll(event.currentTarget, previewRef.current)
+                          }
+                        }}
                       />
                     </div>
                   ) : null}
 
-                  {mode !== 'edit' ? (
-                    <div className="preview-pane" onClick={handlePreviewClick}>
+                  {mode === 'split' ? (
+                    <div
+                      ref={previewRef}
+                      className="preview-pane"
+                      onClick={handlePreviewClick}
+                      onScroll={(event) => syncPaneScroll(event.currentTarget, textareaRef.current)}
+                    >
                       {previewHtml ? (
                         <div
                           className="markdown-body"

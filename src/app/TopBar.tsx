@@ -1,5 +1,13 @@
 import { useEffect, useState } from 'react'
-import { AlertCircle, CalendarDays, Camera, Check, LoaderCircle } from 'lucide-react'
+import {
+  AlertCircle,
+  CalendarDays,
+  Camera,
+  Check,
+  LoaderCircle,
+  PanelLeftClose,
+  PanelLeftOpen
+} from 'lucide-react'
 import type { SectionId, SaveState } from '@shared/types'
 import { formatDayChip } from '../lib/format'
 import { IconButton } from '../components/ui/IconButton'
@@ -16,6 +24,8 @@ const SECTION_LABELS: Record<SectionId, string> = {
 interface TopBarProps {
   section: SectionId
   saveState: SaveState
+  sidebarCollapsed: boolean
+  onToggleSidebar: () => void
 }
 
 function SaveIndicator({ state }: { state: SaveState }): React.JSX.Element {
@@ -49,7 +59,12 @@ function SaveIndicator({ state }: { state: SaveState }): React.JSX.Element {
   )
 }
 
-export function TopBar({ section, saveState }: TopBarProps): React.JSX.Element {
+export function TopBar({
+  section,
+  saveState,
+  sidebarCollapsed,
+  onToggleSidebar
+}: TopBarProps): React.JSX.Element {
   const { notify } = useToast()
   const [capturing, setCapturing] = useState(false)
   const [shortcut, setShortcut] = useState<string | null>(null)
@@ -83,10 +98,19 @@ export function TopBar({ section, saveState }: TopBarProps): React.JSX.Element {
 
   return (
     <header className="topbar drag-region">
-      <div className="topbar__crumb">
-        <span>栖木</span>
-        <span className="topbar__slash">/</span>
-        <span className="topbar__current">{SECTION_LABELS[section]}</span>
+      <div className="topbar__left">
+        <IconButton
+          className="topbar__nav-toggle"
+          label={sidebarCollapsed ? '展开菜单' : '收起菜单'}
+          icon={sidebarCollapsed ? <PanelLeftOpen size={17} /> : <PanelLeftClose size={17} />}
+          aria-expanded={!sidebarCollapsed}
+          onClick={onToggleSidebar}
+        />
+        <div className="topbar__crumb">
+          <span>栖木</span>
+          <span className="topbar__slash">/</span>
+          <span className="topbar__current">{SECTION_LABELS[section]}</span>
+        </div>
       </div>
       <div className="topbar__meta">
         <IconButton
